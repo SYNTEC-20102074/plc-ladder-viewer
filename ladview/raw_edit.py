@@ -92,6 +92,23 @@ def encode_operand(mode: str, group: str, text: str, current: str = "") -> bytes
     raise EditError(f"不支持的操作数类型: {mode}")
 
 
+def default_operand(mode: str, current: str = "") -> str:
+    if mode == "Timer":
+        return "TM0"
+    if mode == "Counter":
+        return "CT0"
+    if mode == "ConstValue":
+        return "#0"
+    if mode == "Register":
+        return "R0"
+    if mode == "PLCBits":
+        return "A0"
+    if mode == "DeviceNameLead":
+        m = re.match(r"[A-Za-z]+", current or "")
+        return (m.group(0) if m else "") + "0"
+    return ""
+
+
 def _cell_at(row: dict, cell_index: int) -> Optional[dict]:
     for c in row.get("cells", []):
         if int(c.get("index", -1)) == cell_index:
@@ -176,7 +193,50 @@ def apply_edits(*, old_path: str | Path, new_path: str | Path, edits: Sequence[d
         b = bytearray.fromhex(cell.get("bytesHex", ""))
         if len(b) < 4:
             raise EditError("单元格数据为空")
-        if action == "edit":
+        if action == "place":
+            srow = int(edit.get("sourceRow", -1))
+            scell_index = int(edit.get("sourceCell", -1))
+            if srow < 0 or srow >= len(rows):
+                raise EditError("元件模板行号无效")
+            scell = _cell_at(rows[srow], scell_index)
+            if scell is None:
+                raise EditError("找不到要添加的元件模板")
+            src = bytearray.fromhex(scell.get("bytesHex", ""))
+            if len(src) < 4:
+                raise EditError("元件模板数据为空")
+            group = str(scell.get("group") or "")
+            if group in ("Flow", "Null", "HorizontalLink"):
+                raise EditError("这个模板不是可添加的普通元件")
+            op1mode = str(scell.get("op1Mode") or "")
+            op2mode = str(scell.get("op2Mode") or "")
+            if edit.get("typeOpcode") is not None:
+                wanted = int(edit["typeOpcode"])
+                opts = scell.get("typeOptions") or []
+                if isinstance(opts, dict):
+                    opts = [opts]
+                chosen = next((o for o in opts if int(o.get("opcode", -1)) == wanted), None)
+                if chosen is None:
+                    raise EditError("不支持的元件类型")
+                src[1] = wanted & 0xFF
+                op1mode = str(chosen.get("op1Mode") or op1mode)
+                op2mode = str(chosen.get("op2Mode") or op2mode)
+            op1 = str(edit.get("operand")) if "operand" in edit else default_operand(op1mode, str(scell.get("operand") or ""))
+            op21 = str(edit.get("operand2")) if "operand2" in edit else default_operand(op2mode, str(scell.get("operand2") or ""))
+            src[2:4] = encode_operand(op1mode, group, op1, str(scell.get("operand") or ""))
+            if len(src) >= 6:
+                src[4:6] = encode_operand(op2mode, group, op21, str(scell.get("operand2") or ""))
+            target_connect = b[0]
+            src[0] = target_connect
+            target_was_bi = bool(cell.get("biCell"))
+            source_is_bi = len(src) >= 8
+            if source_is_bi and cell_index > 8:
+                raise EditError("2 格元件不能放在最后一列")
+            patches.append({"row": ri, "cell": cell_index, "bytesHex": src.hex()})
+            if not source_is_bi and target_was_bi:
+                line = bytes((0, 13, 0, 0))
+                patches.append({"row": ri, "cell": cell_index + 1, "bytesHex": line.hex()})
+            used += 1
+        elif action == "edit":
             # Optional contact/coil type selection.
             type_opcode = edit.get("typeOpcode")
             if type_opcode is not None:
@@ -290,7 +350,7 @@ def apply_edits(*, old_path: str | Path, new_path: str | Path, edits: Sequence[d
     # Operations that can break ladder connectivity are validated by asking
     # MLCEdit to reopen the result.  If it hangs/fails, restore the pre-edit
     # file so the next diff cannot get stuck on an invalid program.
-    risky = any(str(e.get("action")) in ("use-left", "clear-cell") for e in (edits or []))
+    risky = any(str(e.get("action")) in ("use-left", "clear-cell", "place") for e in (edits or []))
     if risky:
         try:
             load_raw_model(new_path, cache=False, timeout=25)
