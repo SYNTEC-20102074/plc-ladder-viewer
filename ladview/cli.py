@@ -27,6 +27,7 @@ from ladview.model import parse_project
 from ladview.render import render_project
 from ladview.mlc_render import render_project_mlcedit
 from ladview.raw import RawViewProject, diff_raw_models, load_raw_model, render_raw
+from ladview.raw_edit import EditError, apply_edits
 
 # Keep non-ASCII status messages safe on legacy Windows code pages.
 for _stream in (sys.stdout, sys.stderr):
@@ -354,6 +355,21 @@ def _render_diff(args) -> int:
                 cleanup_temp(t)
 
 
+def _apply_edits(args) -> int:
+    try:
+        if Path(args.old).suffix.lower() != ".lad" or Path(args.new).suffix.lower() != ".lad":
+            raise EditError("编辑功能目前只支持两个 .lad 输入")
+        cfg = load_config()
+        edits_doc = json.loads(Path(args.edits).read_text(encoding="utf-8-sig"))
+        edits = edits_doc.get("edits", edits_doc) if isinstance(edits_doc, dict) else edits_doc
+        result = apply_edits(old_path=args.old, new_path=args.new, edits=edits, cfg=cfg)
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+    except Exception as exc:
+        print("ladview: " + str(exc), file=sys.stderr)
+        return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="ladview",
@@ -395,6 +411,12 @@ can be passed directly and is rendered without conversion.""",
     d.add_argument("--subtitle", help="override the page subtitle")
     d.add_argument("--embedded", action="store_true", help="hide duplicate page title (desktop shell mode)")
     d.set_defaults(func=_render_diff)
+
+    e = sub.add_parser("edit", help="apply simple edits to the right/new .lad (MLCEdit raw mode)")
+    e.add_argument("old", help="old .lad used as the left-side source")
+    e.add_argument("new", help="new .lad to modify in place")
+    e.add_argument("--edits", required=True, help="JSON file with edits list")
+    e.set_defaults(func=_apply_edits)
 
     return p
 

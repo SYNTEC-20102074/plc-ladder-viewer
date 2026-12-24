@@ -96,13 +96,20 @@ svg { background: #ffffff; }
 .mlc-header.del { fill: #fde8e8; stroke: #dc2626; }
 .mlc-header-title { font-family: "Microsoft Sans Serif", Tahoma, sans-serif; font-size: 12px; font-weight: bold; fill: #000000; }
 .mlc-header-meta { font-family: "Microsoft Sans Serif", Tahoma, sans-serif; font-size: 11px; text-anchor: end; fill: #333333; }
-.mlc-band.add { fill: #e7f7e9; }
-.mlc-band.del { fill: #fde8e8; }
-.mlc-band.mod { fill: #fff4cc; }
+.mlc-band.add { fill: #f2fbf4; }
+.mlc-band.del { fill: #fef4f4; }
+.mlc-band.mod { fill: #fffaf2; }
 .mlc-outline { fill: none; stroke-width: 1.2; stroke-dasharray: 3 2; }
 .mlc-outline.add { stroke: #16a34a; }
 .mlc-outline.del { stroke: #dc2626; }
-.mlc-outline.mod { stroke: #d97706; }
+.mlc-outline.mod { stroke: #f59e0b; }
+.mlc-cell-bg.add { fill: #eefaf0; }
+.mlc-cell-bg.del { fill: #fff1f1; }
+.mlc-cell-bg.mod { fill: #fff1d6; }
+.mlc-cell-hit, .mlc-comment-hit, .mlc-row-hit { fill: transparent; pointer-events: all; }
+.mlc-cell.mod .mlc-label, .mlc-cell.mod .mlc-func-title, .mlc-cell.mod .mlc-func-op { fill: #b45309; }
+.mlc-cell.pending .mlc-outline, .mlc-cell.pending .mlc-cell-bg { stroke: #2563eb; outline: none; }
+.mlc-cell.pending .mlc-cell-bg { fill: #eff6ff; }
 .mlc-change-mark { fill: #d97706; }
 """
 

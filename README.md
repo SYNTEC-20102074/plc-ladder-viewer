@@ -211,7 +211,63 @@ python <工具目录>\ladview.py diff "D:\A\OpenPLC" "D:\B\OpenPLC" --open
 
 输入支持 `.lad`、V12 `PLC.xml`、含 `Maker\PLC\PLC.xml` 的 OpenPLC 工程目录。`.ladbin` / `PLC.plccfg` 这类编译产物不能直接做源码级可视化对比，请先用对应的 `.lad` 或 V12 XML。
 
-## 5. 工作原理
+## 5. 右侧编辑（桌面窗口版）
+
+在 `.lad` + `mlcedit` 的桌面窗口里，右侧“新版本”现在可以直接做简单修改，不必再回 PLCEdit 改完重新对比：
+
+- 启动时右侧显示的是新版本文件的**临时工作副本**，编辑不会立刻改动原文件；
+- 点击工具栏的 **保存** 才会把工作副本写回新版本 `.lad`（TortoiseGit 下即 `%mine` / Git 工作区文件）；
+- 点击 **重载** 丢弃右侧未保存的编辑，重新从磁盘的新版本复制、重新对比；
+- 写回前会在 `%LOCALAPPDATA%\LadViewer\backups` 自动留一份带时间戳的备份；
+- 浏览器版 `lad-diff.cmd` 只读，不提供编辑。
+
+### 右键菜单
+
+在右侧元件、行注释或行背景上右键：
+
+- **使用左边栏位（此元件）/ 整行**：用左侧旧版本对应元件/整行覆盖右侧，恢复成未修改状态；
+- **编辑元件…**：修改 operand、触点常开/常闭、线圈类型（普通/置位/复位/上升沿/下降沿）；
+- **删除元件（保留横线）**：删除元件但保持这一格是水平线，避免把梯形图变成断开的非法连通；
+- **添加横线 / 添加上竖线 / 添加下竖线 / 清除竖线**：补线、补垂直连接；添加竖线时会同时修改上下相邻两格，和 MLCEdit 的保存格式一致；
+- **清空此格**：把这一格变成空白（可能造成未连通，保存后如果 MLCEdit 无法重新打开，工具会回滚并报错，不会把非法文件留在工作副本里）。
+
+双击右侧元件也可以打开“编辑元件”对话框；双击行注释可编辑整行注释。
+
+### 修改的显示
+
+- 修改行使用很浅的底色，不再用较深的整行色块；
+- 修改的元件格有更明显的浅橙底色和橙色边框，其文字/操作数也变成橙棕色，便于在两侧比对时一眼找到改的是哪个触点/线圈/功能块；
+- 新增、删除行仍保留浅绿/浅红行底色。
+
+### 编辑范围与限制
+
+- 只支持 `.lad` + `mlcedit`；V12 XML / `modern` 主题仍是只读。
+- 可改：operand（`I/O/C/S/A` 位元件、`R####.###` 位、`R####` 寄存器、`#常数`、`TM`/`CT`、设备名前缀+编号）、触点常开/常闭、线圈类型、功能块两个操作数和行注释。
+- 暂不支持修改**指令/功能块类型本身**（例如把 `CMP` 换成 `ADD`）；也不支持在空缺位置插入一个新触点，只支持删除、改现有元件和加线。
+- 每次保存都会经由 MLCEdit 原生 `SaveFile`，行/注释格式保持和 MLCEdit 2.37.0 一致；操作越大（尤其是恢复整行）会先经过 MLCEdit 重新打开校验，耗时约数秒到十几秒。
+- 修改的是右侧“新版本”文件；左侧旧版本永远不会被写入。
+- 工作副本在窗口关闭时删除；如果需要回到原文件，点 **重载**，或用备份恢复。
+
+命令行也可以直接应用同样格式的编辑（桌面窗口用的就是它）：
+
+```bat
+python ladview.py edit old.lad new.lad --edits edits.json
+```
+
+`edits.json` 是一个数组或 `{"edits": [...]}`；每条记录对应右键/对话框里的一种操作，例如：
+
+```json
+{"edits":[
+  {"action":"edit","row":213,"cell":0,"operand":"A125"},
+  {"action":"use-left","row":213,"cell":0,"scope":"cell"},
+  {"action":"add-line","row":213,"cell":3},
+  {"action":"vertical","row":213,"cell":6,"up":true,"down":false}
+]}
+```
+
+行号是 MLCEdit 原始模型行号（1 基显示时页面上的行号减 1）；列是 cell index。
+
+## 6. 工作原理
 
 ### 输入转换
 
@@ -270,6 +326,7 @@ python <工具目录>\ladview.py diff "D:\A\OpenPLC" "D:\B\OpenPLC" --open
 - `.lad` + `modern` / XML 的 V12 转换仍按 `.lad` 内容哈希缓存到 `%LOCALAPPDATA%\LadViewer\cache\converted`；缓存键包含语言、`plctool` 目录、helper 与 `PLC_Switch.dll` 的文件信息。
 - 桌面窗口的最终 HTML 按两侧内容、标签、渲染源码和资源指纹缓存到 `%LOCALAPPDATA%\LadViewer\cache\html`。命中后不再启动 Python，直接加载 HTML。
 - 桌面窗口的启动器使用 `pythonw.exe`，不再显示 `dotnet` 的黑控制台窗口。
+- 右侧每次编辑都会启动一次 MLCEdit 保存（约数秒）；带“恢复整行/使用左边栏位”这类可能破坏连通性的操作，还会再让 MLCEdit 重新打开校验，慢一些但能避免留下打不开的 .lad。
 
 本机实测（同一台机器，TortoiseGit 2.19.3）：冷启动到内容约 5.2 秒；第二次命中 HTML 缓存约 3.0 秒。即使把 HTML 换成空白页，WebView2 单次启动加窗口创建仍要约 2.1 秒（其中窗口约 1.0 秒，WebView2 初始化约 1.2 秒）。因此 **0.5s 冷启动/单次启动在当前“每次新开一个 WebView2 进程”的架构下达不到**；要继续压到 0.5s，只能做常驻后台进程并复用浏览器进程，或者把梯形图渲染改成纯 WPF/原生绘制。
 
@@ -286,12 +343,12 @@ python <工具目录>\ladview.py diff "D:\A\OpenPLC" "D:\B\OpenPLC" --open
 
 ### 这不是什么
 
-- 不是 PLC 编辑器，不能修改梯形图。
+- 不是完整的 PLC 编辑器：只能做右侧的简单修改（operand、触点常开/常闭、线圈类型、加线/删元件、行注释），不能改指令类型、插入新触点，也不替代 MLCEdit 的完整编辑/编译功能。
 - 不替代 V12 编译和仿真。出现转换提示时，必须先回 PLCEditor / 编译链修正。
 - `.lad` 的转换语义依赖 `PLC_Switch` 当前的版本；升级 plctool 后应重新运行并检查转换提示。
 - `mlcedit` + `.lad` 的图形坐标来自 MLCEdit 原始模型；`modern` 主题和 XML 输入仍来自 V12，列数按 V12 布局。
 
-## 6. 目录结构
+## 7. 目录结构
 
 ```text
 plc-ladder-viewer/
@@ -302,6 +359,7 @@ plc-ladder-viewer/
 │   ├── render.py               现代风格 SVG 梯形图渲染
 │   ├── mlc_render.py           MLCEdit 风格 SVG 梯形图渲染（V12 兼容/回退）
 │   ├── raw.py                  原始 .lad 模型、差异和 MLCEdit 渲染
+│   ├── raw_edit.py             右侧简单编辑、operand 编码、MLCEdit 保存/校验
 │   ├── assets/mlcedit/         MLCEdit 元件位图
 │   ├── diffing.py              语义差异算法
 │   ├── html_page.py            自包含 HTML 页面
@@ -325,7 +383,7 @@ plc-ladder-viewer/
 └── README.md
 ```
 
-## 7. 重新构建转换辅助程序
+## 8. 重新构建转换辅助程序
 
 通常不需要；发布的工具目录已经包含 `bin\LadToXml\LadToXml.dll` 及其依赖。修改源码后：
 
@@ -335,7 +393,7 @@ dotnet publish src\LadToXml\LadToXml.csproj -c Release -o bin\LadToXml --no-self
 
 C# 源文件放在 `Program.txt`，项目文件显式把它作为编译项。这是为了绕开本机源码自动加密过滤器对 `.cs` 文件的改写；对构建命令没有影响。
 
-## 8. 常见问题
+## 9. 常见问题
 
 **打开时报找不到 plctool**
 
