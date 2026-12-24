@@ -145,6 +145,16 @@ def apply_edits(*, old_path: str | Path, new_path: str | Path, edits: Sequence[d
             patches.append({"row": ri, "comment": row["comment"]})
             used += 1
             continue
+        if action == "use-left" and str(edit.get("scope") or "cell") == "row":
+            oi = row_map.get(ri)
+            if oi is None:
+                raise EditError("这一行右侧是新增行，左侧没有可用的对应内容")
+            orow = old.rows[oi]
+            patches.append({"row": ri, "rowHex": orow.get("bytesHex", "")})
+            if row.get("isComment") or orow.get("isComment"):
+                patches.append({"row": ri, "comment": orow.get("comment", "")})
+            used += 1
+            continue
         cell_index = int(edit.get("cell", -1))
         cell = _cell_at(row, cell_index)
         if cell is None:
@@ -154,13 +164,6 @@ def apply_edits(*, old_path: str | Path, new_path: str | Path, edits: Sequence[d
             if oi is None:
                 raise EditError("这一行右侧是新增行，左侧没有可用的对应内容")
             orow = old.rows[oi]
-            scope = str(edit.get("scope") or "cell")
-            if scope == "row":
-                patches.append({"row": ri, "rowHex": orow.get("bytesHex", "")})
-                if row.get("isComment") or orow.get("isComment"):
-                    patches.append({"row": ri, "comment": orow.get("comment", "")})
-                used += 1
-                continue
             ocell = _cell_at(orow, cell_index)
             if ocell is None:
                 raise EditError("左侧对应位置没有这个元件")

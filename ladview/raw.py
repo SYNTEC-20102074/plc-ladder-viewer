@@ -535,16 +535,19 @@ class RawSvgRenderer:
             f'<text class="mlc-header-meta" x="{_fmt(self.width - 9)}" '
             f'y="{_fmt(self.header_top + 19)}">{rows} lines · MLCEdit raw cells</text>'
         )
-        self._append(
-            f'<line class="mlc-rail" x1="{_fmt(GUTTER)}" y1="{_fmt(self.rows_top)}" '
-            f'x2="{_fmt(GUTTER)}" y2="{_fmt(self.rows_top + rows * ROW_H)}" />'
-        )
-        self._append(
-            f'<line class="mlc-rail" x1="{_fmt(GUTTER + 10 * COL_W)}" y1="{_fmt(self.rows_top)}" '
-            f'x2="{_fmt(GUTTER + 10 * COL_W)}" y2="{_fmt(self.rows_top + rows * ROW_H)}" />'
-        )
         for i, row in enumerate(self.model.rows):
             self._render_row(i, row)
+        # MLCEdit draws the power/ground rails after all cells, at x=1 and
+        # x=10*cellWidth-1 inside the ladder area.  They must be appended
+        # after the row bands or added/modified bands hide them.
+        self._append(
+            f'<line class="mlc-rail" x1="{_fmt(GUTTER + 1)}" y1="{_fmt(self.rows_top)}" '
+            f'x2="{_fmt(GUTTER + 1)}" y2="{_fmt(self.rows_top + rows * ROW_H)}" />'
+        )
+        self._append(
+            f'<line class="mlc-rail" x1="{_fmt(GUTTER + 10 * COL_W - 1)}" y1="{_fmt(self.rows_top)}" '
+            f'x2="{_fmt(GUTTER + 10 * COL_W - 1)}" y2="{_fmt(self.rows_top + rows * ROW_H)}" />'
+        )
         body = "\n".join(self.parts)
         svg = (
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{_fmt(self.width)}" '

@@ -82,7 +82,7 @@ svg { background: #ffffff; }
 .mlc-wire-highlight { stroke-width: 2.4; opacity: 0.95; }
 .mlc-wire-halo { fill: none; stroke: #f59e0b; stroke-width: 5.5; opacity: 0.28; stroke-linecap: round; stroke-linejoin: round; }
 .mlc-block-bg { fill: #ffffff; }
-.mlc-rail { fill: none; stroke: #000000; stroke-width: 2; }
+.mlc-rail { fill: none; stroke: #000000; stroke-width: 2;  pointer-events: none; }
 .mlc-label { font-family: NSimSun, SimSun, "Microsoft YaHei", monospace; font-size: 13.33px; fill: #000000; }
 .mlc-comment { font-family: NSimSun, SimSun, "Microsoft YaHei", monospace; font-size: 13.33px; fill: #000000; }
 .mlc-rownum { font-family: NSimSun, SimSun, "Microsoft YaHei", monospace; font-size: 13.33px; fill: #000000; }

@@ -73,6 +73,9 @@ namespace LadDiffGui
         private Task _backendTask;
         private int _changeCount;
         private bool _loaded;
+        private bool _dirty;
+        private bool _allowClose;
+        private readonly System.Threading.SemaphoreSlim _editLock = new System.Threading.SemaphoreSlim(1, 1);
         private const string CacheVersion = "html-v4";
 
         public MainForm(string oldPath, string newPath)
@@ -221,6 +224,7 @@ namespace LadDiffGui
                 FitWindowToScreen();
                 await InitializeAsync();
             };
+            FormClosing += OnFormClosing;
             FormClosed += (s, e) => CleanupTemp();
 
             // Start locating/parsing the inputs before the window is shown.
@@ -293,6 +297,7 @@ namespace LadDiffGui
                 _webView.CoreWebView2.Navigate(new Uri(_htmlPath).AbsoluteUri);
                 await loaded.Task;
                 _loaded = true;
+                await SetPageDirtyAsync();
                 _changeCount = await QueryIntAsync("window.ladviewChangeCount ? window.ladviewChangeCount() : 0");
                 _prevButton.Enabled = _changeCount > 0;
                 _nextButton.Enabled = _changeCount > 0;
@@ -318,9 +323,66 @@ namespace LadDiffGui
             }
         }
 
+        private async Task SetPageDirtyAsync()
+        {
+            if (_webView == null || _webView.CoreWebView2 == null) return;
+            try
+            {
+                await _webView.CoreWebView2.ExecuteScriptAsync(
+                    "window.ladviewSetDirty && window.ladviewSetDirty(" + (_dirty ? "true" : "false") + ")");
+            }
+            catch
+            {
+            }
+        }
+
+        private async void OnFormClosing(object sender, FormClosingEventArgs e)
+        {
+            if (_allowClose || !_dirty) return;
+            DialogResult result = MessageBox.Show(
+                this,
+                "右侧还有未保存的修改，是否保存？",
+                "PLC Ladder Diff",
+                MessageBoxButtons.YesNoCancel,
+                MessageBoxIcon.Question);
+            if (result == DialogResult.Cancel)
+            {
+                e.Cancel = true;
+                return;
+            }
+            if (result == DialogResult.No)
+            {
+                _dirty = false;
+                return;
+            }
+            e.Cancel = true;
+            bool ok = await SaveWorkAsync(false);
+            if (ok)
+            {
+                _dirty = false;
+                _allowClose = true;
+                Close();
+            }
+        }
+
         private async Task ApplyEditAsync(string editJson, int? row)
         {
+            await _editLock.WaitAsync();
+            try
+            {
+                await ApplyEditCoreAsync(editJson, row);
+            }
+            finally
+            {
+                _editLock.Release();
+            }
+        }
+
+        private async Task ApplyEditCoreAsync(string editJson, int? row)
+        {
             string editFile = Path.Combine(Path.GetTempPath(), "ladview-edit-" + Guid.NewGuid().ToString("N") + ".json");
+            bool wasDirty = _dirty;
+            _dirty = true;
             try
             {
                 File.WriteAllText(editFile, "{\"edits\":[" + editJson + "]}", new UTF8Encoding(false));
@@ -356,10 +418,14 @@ namespace LadDiffGui
                         throw new Exception("编辑失败（Python exit " + process.ExitCode + "）。\n\n" + stderr + (string.IsNullOrWhiteSpace(stdout) ? "" : "\n\n" + stdout));
                     }
                 }
-                await ReloadPageAsync(row);
+                _dirty = true;
+                await SetPageDirtyAsync();
+                SetStatus("已修改（未保存）");
             }
             catch (Exception ex)
             {
+                _dirty = wasDirty;
+                await ReloadPageAsync(row);
                 SetStatus("编辑失败");
                 MessageBox.Show(this, ex.Message, "PLC Ladder Diff", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
@@ -369,14 +435,27 @@ namespace LadDiffGui
             }
         }
 
-        private async Task SaveWorkAsync()
+        private async Task<bool> SaveWorkAsync(bool reloadPage = true)
+        {
+            await _editLock.WaitAsync();
+            try
+            {
+                return await SaveWorkCoreAsync(reloadPage);
+            }
+            finally
+            {
+                _editLock.Release();
+            }
+        }
+
+        private async Task<bool> SaveWorkCoreAsync(bool reloadPage = true)
         {
             try
             {
                 if (string.Equals(_workNewPath, _newPath, StringComparison.OrdinalIgnoreCase))
                 {
                     SetStatus("当前输入不是 .lad，无法保存");
-                    return;
+                    return false;
                 }
                 string backupDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LadViewer", "backups");
                 Directory.CreateDirectory(backupDir);
@@ -385,17 +464,40 @@ namespace LadDiffGui
                     File.Copy(_newPath, Path.Combine(backupDir, Path.GetFileNameWithoutExtension(_newPath) + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".lad"), true);
                 }
                 File.Copy(_workNewPath, _newPath, true);
+                _dirty = false;
                 SetStatus("已保存到 " + Path.GetFileName(_newPath));
-                await ReloadPageAsync(null);
+                if (reloadPage)
+                {
+                    await ReloadPageAsync(null);
+                }
+                else
+                {
+                    await SetPageDirtyAsync();
+                }
+                return true;
             }
             catch (Exception ex)
             {
                 SetStatus("保存失败");
                 MessageBox.Show(this, ex.Message, "PLC Ladder Diff", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
             }
         }
 
         private async Task ReloadWorkAsync()
+        {
+            await _editLock.WaitAsync();
+            try
+            {
+                await ReloadWorkCoreAsync();
+            }
+            finally
+            {
+                _editLock.Release();
+            }
+        }
+
+        private async Task ReloadWorkCoreAsync()
         {
             try
             {
@@ -403,6 +505,7 @@ namespace LadDiffGui
                 {
                     File.Copy(_newPath, _workNewPath, true);
                 }
+                _dirty = false;
                 await ReloadPageAsync(null);
             }
             catch (Exception ex)
@@ -442,6 +545,7 @@ namespace LadDiffGui
                 await loaded.Task;
 
                 _loaded = true;
+                await SetPageDirtyAsync();
                 _changeCount = await QueryIntAsync("window.ladviewChangeCount ? window.ladviewChangeCount() : 0");
                 _prevButton.Enabled = _changeCount > 0;
                 _nextButton.Enabled = _changeCount > 0;
