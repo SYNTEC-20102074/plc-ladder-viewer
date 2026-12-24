@@ -1,0 +1,240 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Text;
+using System.Text.Json;
+
+// Small adapter around SyntecIDE's PLC_Switch.dll.
+//
+// Usage:
+//   dotnet LadToXml.dll <plctool-root> <lad-file> <out-root> <CHT|CHS> [result.json]
+//
+// The stock PLCSwitchHost aborts when StartSwitch reports a connectivity
+// problem (InvalidConnectLine). For a visual diff we still want the converted
+// project: the editor geometry is useful even when a branch has an open end.
+// This helper performs the same conversion but keeps going after validation
+// errors and reports those errors in its result JSON.
+static class Program
+{
+    const BindingFlags AllInstance = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+    const BindingFlags AllStatic = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+
+    static object GetField(object obj, string name)
+    {
+        var t = obj.GetType();
+        while (t != null)
+        {
+            var f = t.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            if (f != null) return f.GetValue(obj);
+            t = t.BaseType;
+        }
+        throw new Exception("field not found: " + name);
+    }
+
+    static object InvokeExact(Type type, object target, string name, BindingFlags flags, object[] args)
+    {
+        foreach (var m in type.GetMethods(flags).Where(m => m.Name == name))
+        {
+            var ps = m.GetParameters();
+            if (ps.Length != args.Length) continue;
+            bool ok = true;
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == null) continue;
+                var pt = ps[i].ParameterType;
+                if (pt.IsByRef) pt = pt.GetElementType();
+                if (!pt.IsInstanceOfType(args[i])) { ok = false; break; }
+            }
+            if (!ok) continue;
+            return m.Invoke(target, args);
+        }
+        throw new Exception("method not found: " + name + " on " + type.FullName);
+    }
+
+    static List<Dictionary<string, object>> ErrorList(object errors, string stage)
+    {
+        var list = new List<Dictionary<string, object>>();
+        foreach (var e in (IEnumerable)errors)
+        {
+            list.Add(new Dictionary<string, object>
+            {
+                ["stage"] = stage,
+                ["code"] = Convert.ToString(GetField(e, "errCode")),
+                ["row"] = Convert.ToInt32(GetField(e, "Row")),
+                ["column"] = Convert.ToInt32(GetField(e, "Column")),
+                ["message"] = Convert.ToString(GetField(e, "Message")) ?? ""
+            });
+        }
+        return list;
+    }
+
+    static int Main(string[] args)
+    {
+        if (args.Length < 4)
+        {
+            Console.Error.WriteLine("usage: LadToXml <plctool-root> <lad> <out-root> <CHT|CHS> [result.json]");
+            return 2;
+        }
+
+        string plctoolRoot = Path.GetFullPath(args[0]);
+        string ladPath = Path.GetFullPath(args[1]);
+        string outRoot = Path.GetFullPath(args[2]);
+        string lang = args[3];
+        string resultPath = args.Length >= 5 ? Path.GetFullPath(args[4]) : Path.Combine(outRoot, "ladconvert_result.json");
+        string bin = Path.Combine(plctoolRoot, "bin");
+
+        var result = new Dictionary<string, object>
+        {
+            ["success"] = false,
+            ["xml"] = "",
+            ["outputRoot"] = outRoot,
+            ["language"] = lang,
+            ["errors"] = new List<Dictionary<string, object>>()
+        };
+
+        string template = Path.Combine(Path.GetTempPath(), "plctool_ladview_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            if (!File.Exists(ladPath)) throw new Exception("Ladder file not found: " + ladPath);
+            if (!File.Exists(Path.Combine(bin, "PLC_Switch.dll"))) throw new Exception("PLC_Switch.dll not found under " + bin);
+            if (!File.Exists(Path.Combine(bin, "PLCDataViewSDK.dll"))) throw new Exception("PLCDataViewSDK.dll not found under " + bin);
+
+            AssemblyLoadContext.Default.Resolving += (ctx, name) =>
+            {
+                string p = Path.Combine(bin, name.Name + ".dll");
+                return File.Exists(p) ? ctx.LoadFromAssemblyPath(p) : null;
+            };
+
+            var swAsm = Assembly.LoadFrom(Path.Combine(bin, "PLC_Switch.dll"));
+            var sdkAsm = Assembly.LoadFrom(Path.Combine(bin, "PLCDataViewSDK.dll"));
+            var swType = swAsm.GetType("PLC_Switch.PLCSwitch", true);
+            var mgrType = sdkAsm.GetType("PLCDataViewSDK.PLCManager", true);
+
+            Directory.CreateDirectory(Path.Combine(template, "Syntec", "Bin"));
+            Directory.CreateDirectory(Path.Combine(template, "Maker", "PLC"));
+            File.Copy(Path.Combine(plctoolRoot, "res", "SyntecStdPOUDef.xml"),
+                      Path.Combine(template, "Syntec", "Bin", "SyntecStdPOUDef.xml"), true);
+            Directory.CreateDirectory(outRoot);
+
+            object manager = Activator.CreateInstance(mgrType, new object[] { template });
+            object sw = Activator.CreateInstance(swType, new object[] { manager });
+            var flags = AllInstance;
+
+            // PLCSwitch.OpenFile opens the input with FileMode.Open (read/write).
+            // TortoiseGit hands us a read-only temporary %base file, so convert
+            // from a writable private copy.
+            string workLad = Path.Combine(template, "input.lad");
+            File.Copy(ladPath, workLad, true);
+            // File.Copy also copies the read-only attribute of TortoiseGit's
+            // temporary base file; clear it so PLCSwitch can open the copy.
+            File.SetAttributes(workLad, FileAttributes.Normal);
+
+            InvokeExact(swType, sw, "OpenFile", flags, new object[] { workLad });
+            swType.GetField("m_szEncodingType", BindingFlags.Instance | BindingFlags.NonPublic)
+                  .SetValue(sw, lang == "CHS" ? "gb2312" : "big5");
+
+            var init = swType.GetMethod("InitialLadder", flags);
+            var errListType = init.GetParameters()[1].ParameterType.GetElementType();
+            object errors = Activator.CreateInstance(errListType);
+            object[] initArgs = { lang, errors };
+            bool initialOk = (bool)init.Invoke(sw, initArgs);
+            errors = initArgs[1];
+            var allErrors = ErrorList(errors, "initial");
+            if (!initialOk)
+            {
+                result["errors"] = allErrors;
+                throw new Exception("InitialLadder failed");
+            }
+
+            object oldMain = GetField(sw, "m_MainProgram");
+            object oldNormal = GetField(oldMain, "Normal");
+            object oldFast = GetField(oldMain, "Fast");
+            object oldSubRaw = GetField(sw, "m_SubProgramList");
+            Type ladderInfoType = (oldNormal ?? oldFast).GetType();
+            object oldSubs = Activator.CreateInstance(typeof(List<>).MakeGenericType(ladderInfoType));
+            if (oldSubRaw is IEnumerable en)
+            {
+                foreach (var sub in en) ((IList)oldSubs).Add(GetField(sub, "Normal"));
+            }
+
+            var build = swType.GetMethod("BuildNewLadderPrograms", flags);
+            object[] buildArgs = { null, null, null, errors };
+            build.Invoke(sw, buildArgs);
+            object normal = buildArgs[0], fast = buildArgs[1], subs = buildArgs[2];
+            errors = buildArgs[3];
+            allErrors.AddRange(ErrorList(errors, "conversion"));
+
+            // Keep going after validation errors. This is the only deliberate
+            // difference from PLCSwitchHost's normal behavior.
+            ((IList)errors).Clear();
+
+            object newLadder = GetField(sw, "m_NewLadder");
+            var setAll = newLadder.GetType().GetMethod("SetAllProgramSameWidth", flags);
+            object[] setArgs = { oldNormal, oldFast, oldSubs, normal, fast, subs, errors };
+            setAll.Invoke(newLadder, setArgs);
+            normal = setArgs[3]; fast = setArgs[4]; subs = setArgs[5]; errors = setArgs[6];
+            allErrors.AddRange(ErrorList(errors, "set-width"));
+            ((IList)errors).Clear();
+
+            object project = InvokeExact(swType, sw, "CreateOpenPlcProject", flags, new object[] { normal, fast, subs });
+            var wrap = swType.GetMethod("WrapLadderColTo16", flags);
+            object[] wrapArgs = { project, errors };
+            project = wrap.Invoke(sw, wrapArgs);
+            errors = wrapArgs[1];
+            allErrors.AddRange(ErrorList(errors, "wrap"));
+            if (project == null) throw new Exception("CreateOpenPlcProject returned null");
+
+            var createRes = swType.GetMethod("CreateResmapList", AllStatic);
+            object resmap = createRes.Invoke(null, new[]
+            {
+                GetField(oldMain, "LineCmtMap"), GetField(oldMain, "DeviceCmtMap"),
+                GetField(oldMain, "BodyTitleMap"), GetField(oldMain, "varCmtMap"),
+                outRoot + "\\", lang
+            });
+
+            var save = mgrType.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                              .Where(m => m.Name == "SaveFile" && m.GetParameters().Length == 2 &&
+                                          m.GetParameters()[0].ParameterType == typeof(string))
+                              .FirstOrDefault();
+            if (save == null) throw new Exception("PLCManager.SaveFile(string, reporter) not found");
+            bool saved = (bool)save.Invoke(manager, new object[] { outRoot, null });
+            if (!saved) throw new Exception("PLCManager.SaveFile returned false");
+
+            var resWrite = swType.GetMethod("ResMapWrite", AllStatic);
+            resWrite.Invoke(null, new[] { resmap });
+
+            string xml = Path.Combine(outRoot, "Maker", "PLC", "PLC.xml");
+            if (!File.Exists(xml)) throw new Exception("PLC.xml was not generated");
+
+            result["success"] = true;
+            result["xml"] = xml;
+            result["errors"] = allErrors;
+            result["conversionWarnings"] = allErrors.Count;
+
+            File.WriteAllText(resultPath, JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+            Console.WriteLine("Saved project: " + outRoot);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            result["success"] = false;
+            result["error"] = ex.ToString();
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(resultPath) ?? outRoot);
+                File.WriteAllText(resultPath, JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+            }
+            catch { }
+            Console.Error.WriteLine("LadToXml failed: " + ex.Message);
+            return 1;
+        }
+        finally
+        {
+            try { Directory.Delete(template, true); } catch { }
+        }
+    }
+}

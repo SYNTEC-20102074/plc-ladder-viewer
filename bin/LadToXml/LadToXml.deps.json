@@ -1,0 +1,42 @@
+{
+  "runtimeTarget": {
+    "name": ".NETCoreApp,Version=v6.0",
+    "signature": ""
+  },
+  "compilationOptions": {},
+  "targets": {
+    ".NETCoreApp,Version=v6.0": {
+      "LadToXml/1.0.0": {
+        "dependencies": {
+          "System.Text.Encoding.CodePages": "9.0.8"
+        },
+        "runtime": {
+          "LadToXml.dll": {}
+        }
+      },
+      "System.Text.Encoding.CodePages/9.0.8": {
+        "runtime": {
+          "lib/netstandard2.0/System.Text.Encoding.CodePages.dll": {
+            "assemblyVersion": "9.0.0.0",
+            "fileVersion": "9.0.825.36511",
+            "localPath": "System.Text.Encoding.CodePages.dll"
+          }
+        }
+      }
+    }
+  },
+  "libraries": {
+    "LadToXml/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "System.Text.Encoding.CodePages/9.0.8": {
+      "type": "package",
+      "serviceable": true,
+      "sha512": "sha512-saQP8rTuTrZ7haWrf1Vfr2ft39N+AEbUdCEwOTvjN4SOgX+G1gQTWQZGnDe4x4uJDivjgLt0Y6Xzsfm0wW80FA==",
+      "path": "system.text.encoding.codepages/9.0.8",
+      "hashPath": "system.text.encoding.codepages.9.0.8.nupkg.sha512"
+    }
+  }
+}

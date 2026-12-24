@@ -1,0 +1,667 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace LadDiffGui
+{
+    internal static class Program
+    {
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetConsoleWindow();
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            IntPtr consoleWindow = GetConsoleWindow();
+            if (consoleWindow != IntPtr.Zero)
+            {
+                ShowWindow(consoleWindow, 0);
+            }
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            if (args.Length < 2)
+            {
+                MessageBox.Show(
+                    "Usage: LadDiffGui.exe <old.lad> <new.lad>",
+                    "PLC Ladder Diff",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                return;
+            }
+
+            string oldPath = Path.GetFullPath(args[0]);
+            string newPath = Path.GetFullPath(args[1]);
+            Application.Run(new MainForm(oldPath, newPath));
+        }
+    }
+
+    internal sealed class MainForm : Form
+    {
+        private readonly string _oldPath;
+        private readonly string _newPath;
+        private readonly Panel _topPanel;
+        private readonly Button _prevButton;
+        private readonly Button _nextButton;
+        private readonly Label _statusLabel;
+        private readonly WebView2 _webView;
+
+        private string _toolRoot;
+        private string _tempHtml;
+        private string _htmlPath;
+        private string _cacheFile;
+        private string _oldLabel;
+        private string _newLabel;
+        private string _subtitle;
+        private string _userDataFolder;
+        private Task _backendTask;
+        private int _changeCount;
+        private bool _loaded;
+        private const string CacheVersion = "html-v3";
+
+        public MainForm(string oldPath, string newPath)
+        {
+            _oldPath = oldPath;
+            _newPath = newPath;
+
+            string oldName = Path.GetFileName(oldPath);
+            string newName = Path.GetFileName(newPath);
+            bool tempOld = oldPath.IndexOf("TortoiseGit", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                           oldPath.IndexOf("git-blob-", StringComparison.OrdinalIgnoreCase) >= 0;
+            _oldLabel = tempOld ? "旧版本" : (string.IsNullOrEmpty(oldName) ? "旧版本" : oldName);
+            _newLabel = string.IsNullOrEmpty(newName) ? "新版本" : newName;
+            _subtitle = tempOld
+                ? "旧版本 → " + _newLabel
+                : _oldLabel + " → " + _newLabel;
+            Text = tempOld || string.IsNullOrEmpty(oldName)
+                ? "PLC Ladder Diff - " + _newLabel
+                : "PLC Ladder Diff - " + oldName + " ↔ " + newName;
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            MinimumSize = new Size(1000, 650);
+            var primaryArea = Screen.PrimaryScreen.WorkingArea;
+            int initialWidth = Math.Min(1500, primaryArea.Width - 40);
+            int initialHeight = Math.Min(950, primaryArea.Height - 40);
+            Size = new Size(initialWidth, initialHeight);
+            Location = new Point(
+                primaryArea.Left + (primaryArea.Width - initialWidth) / 2,
+                primaryArea.Top + (primaryArea.Height - initialHeight) / 2);
+            KeyPreview = true;
+            try
+            {
+                string iconPath = Path.Combine(AppContext.BaseDirectory, "ladview.ico");
+                Icon = File.Exists(iconPath) ? new Icon(iconPath) : SystemIcons.Application;
+            }
+            catch
+            {
+                Icon = SystemIcons.Application;
+            }
+
+            _topPanel = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 80,
+                BackColor = Color.FromArgb(15, 23, 42)
+            };
+            var accent = new Panel
+            {
+                Dock = DockStyle.Left,
+                Width = 4,
+                BackColor = Color.FromArgb(56, 189, 248)
+            };
+            var titleLabel = new Label
+            {
+                AutoSize = true,
+                Location = new Point(19, 6),
+                Text = "PLC Ladder Diff",
+                Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
+                ForeColor = Color.White
+            };
+            var fileLabel = new Label
+            {
+                AutoSize = false,
+                Location = new Point(21, 56),
+                Size = new Size(226, 16),
+                Text = _oldLabel + "  →  " + _newLabel,
+                Font = new Font("Segoe UI", 8.5f),
+                ForeColor = Color.FromArgb(148, 163, 184),
+                AutoEllipsis = true
+            };
+
+            _prevButton = new Button
+            {
+                Text = "◀ 上一个不同 (F7)",
+                Location = new Point(266, 16),
+                Size = new Size(240, 48),
+                Enabled = false,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(30, 41, 59),
+                ForeColor = Color.FromArgb(226, 232, 240),
+                Font = new Font("Segoe UI", 9.5f),
+                Cursor = Cursors.Hand,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left
+            };
+            _prevButton.FlatAppearance.BorderSize = 1;
+            _prevButton.FlatAppearance.BorderColor = Color.FromArgb(51, 65, 85);
+            _prevButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(51, 65, 85);
+            _prevButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(71, 85, 105);
+
+            _nextButton = new Button
+            {
+                Text = "下一个不同 (F8) ▶",
+                Location = new Point(514, 16),
+                Size = new Size(240, 48),
+                Enabled = false,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(37, 99, 235),
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 9.5f),
+                Cursor = Cursors.Hand,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left
+            };
+            _nextButton.FlatAppearance.BorderSize = 1;
+            _nextButton.FlatAppearance.BorderColor = Color.FromArgb(37, 99, 235);
+            _nextButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(29, 78, 216);
+            _nextButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(30, 64, 175);
+
+            _statusLabel = new Label
+            {
+                AutoSize = true,
+                Location = new Point(772, 24),
+                Text = "正在生成对比页面…",
+                Font = new Font("Segoe UI", 9.5f),
+                ForeColor = Color.FromArgb(147, 197, 253)
+            };
+            var bottomLine = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 1,
+                BackColor = Color.FromArgb(30, 41, 59)
+            };
+
+            _prevButton.Click += async (s, e) => await NavigateAsync("window.ladviewPrevious && window.ladviewPrevious()");
+            _nextButton.Click += async (s, e) => await NavigateAsync("window.ladviewNext && window.ladviewNext()");
+
+            _topPanel.Controls.Add(accent);
+            _topPanel.Controls.Add(titleLabel);
+            _topPanel.Controls.Add(fileLabel);
+            _topPanel.Controls.Add(_prevButton);
+            _topPanel.Controls.Add(_nextButton);
+            _topPanel.Controls.Add(_statusLabel);
+            _topPanel.Controls.Add(bottomLine);
+
+            _webView = new WebView2
+            {
+                Dock = DockStyle.Fill,
+                DefaultBackgroundColor = Color.White
+            };
+
+            Controls.Add(_webView);
+            Controls.Add(_topPanel);
+
+            Shown += async (s, e) =>
+            {
+                FitWindowToScreen();
+                await InitializeAsync();
+            };
+            FormClosed += (s, e) => CleanupTemp();
+
+            // Start locating/parsing the inputs before the window is shown.
+            // The Python conversion overlaps window creation and WebView2 init.
+            _backendTask = PrepareBackendAsync();
+        }
+
+        private void FitWindowToScreen()
+        {
+            var area = Screen.FromControl(this).WorkingArea;
+            if (Width > area.Width - 40 || Height > area.Height - 40 || Width < 900 || Height < 600)
+            {
+                WindowState = FormWindowState.Maximized;
+            }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (!_loaded) return;
+            if (e.KeyCode == Keys.F7)
+            {
+                e.Handled = true;
+                _ = NavigateAsync("window.ladviewPrevious && window.ladviewPrevious()");
+            }
+            else if (e.KeyCode == Keys.F8)
+            {
+                e.Handled = true;
+                _ = NavigateAsync("window.ladviewNext && window.ladviewNext()");
+            }
+        }
+
+        private async Task InitializeAsync()
+        {
+            try
+            {
+                Task webViewTask = null;
+                if (!string.IsNullOrEmpty(_userDataFolder))
+                {
+                    webViewTask = InitializeWebViewAsync();
+                }
+                await _backendTask;
+                if (webViewTask == null)
+                {
+                    webViewTask = InitializeWebViewAsync();
+                }
+                await webViewTask;
+                SetStatus("正在加载图形页面…");
+
+                var loaded = new TaskCompletionSource<bool>();
+                EventHandler<CoreWebView2NavigationCompletedEventArgs> handler = null;
+                handler = (s, e) =>
+                {
+                    _webView.CoreWebView2.NavigationCompleted -= handler;
+                    loaded.TrySetResult(e.IsSuccess);
+                };
+                _webView.CoreWebView2.NavigationCompleted += handler;
+
+                _webView.CoreWebView2.Navigate(new Uri(_htmlPath).AbsoluteUri);
+                await loaded.Task;
+
+                _loaded = true;
+                _changeCount = await QueryIntAsync("window.ladviewChangeCount ? window.ladviewChangeCount() : 0");
+                _prevButton.Enabled = _changeCount > 0;
+                _nextButton.Enabled = _changeCount > 0;
+                if (_changeCount > 0)
+                {
+                    SetStatus("共 " + _changeCount + " 处差异");
+                    _webView.Focus();
+                }
+                else
+                {
+                    SetStatus("未发现差异");
+                }
+            }
+            catch (WebView2RuntimeNotFoundException)
+            {
+                SetStatus("未安装 WebView2 Runtime");
+                MessageBox.Show(
+                    this,
+                    "没有找到 Microsoft Edge WebView2 Runtime。\n请安装 WebView2 Runtime 后再试，或先用 lad-diff.cmd 的浏览器版本。",
+                    "PLC Ladder Diff",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("打开失败");
+                MessageBox.Show(this, ex.Message, "PLC Ladder Diff", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private async Task InitializeWebViewAsync()
+        {
+            var environment = await CoreWebView2Environment.CreateAsync(null, _userDataFolder, null);
+            await _webView.EnsureCoreWebView2Async(environment);
+            _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+            _webView.CoreWebView2.Settings.AreDevToolsEnabled = false;
+            _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
+            _webView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
+        }
+
+        private async Task PrepareBackendAsync()
+        {
+            _toolRoot = FindToolRoot();
+            string python = FindPython();
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            _userDataFolder = Path.Combine(local, "LadViewer", "WebView2");
+            Directory.CreateDirectory(_userDataFolder);
+
+            PrepareCache();
+            if (File.Exists(_cacheFile))
+            {
+                _htmlPath = _cacheFile;
+                SetStatus("正在加载缓存的对比页面…");
+                return;
+            }
+
+            _tempHtml = Path.Combine(Path.GetTempPath(), "ladview-gui-" + Guid.NewGuid().ToString("N") + ".html");
+            SetStatus("正在转换两个 .lad 并生成对比页面…");
+            await GenerateHtmlAsync(python);
+            SaveHtmlCache();
+            _htmlPath = File.Exists(_cacheFile) ? _cacheFile : _tempHtml;
+            SetStatus("正在加载图形页面…");
+        }
+
+        private async Task GenerateHtmlAsync(string python)
+        {
+            string script = Path.Combine(_toolRoot, "ladview.py");
+            var psi = new ProcessStartInfo
+            {
+                FileName = python,
+                WorkingDirectory = _toolRoot,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            psi.ArgumentList.Add(script);
+            psi.ArgumentList.Add("diff");
+            psi.ArgumentList.Add(_oldPath);
+            psi.ArgumentList.Add(_newPath);
+            psi.ArgumentList.Add("-o");
+            psi.ArgumentList.Add(_tempHtml);
+            psi.ArgumentList.Add("--old-label");
+            psi.ArgumentList.Add(_oldLabel);
+            psi.ArgumentList.Add("--new-label");
+            psi.ArgumentList.Add(_newLabel);
+            psi.ArgumentList.Add("--subtitle");
+            psi.ArgumentList.Add(_subtitle);
+            psi.ArgumentList.Add("--embedded");
+
+            using (var process = new Process { StartInfo = psi })
+            {
+                process.Start();
+                Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+                Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+                await process.WaitForExitAsync();
+                string stdout = await stdoutTask;
+                string stderr = await stderrTask;
+                if (process.ExitCode != 0 || !File.Exists(_tempHtml))
+                {
+                    string message = "生成对比页面失败（Python exit " + process.ExitCode + "）。\n\n" + stderr;
+                    if (!string.IsNullOrWhiteSpace(stdout)) message += "\n\nstdout:\n" + stdout;
+                    throw new Exception(message.Trim());
+                }
+            }
+        }
+
+        private async Task NavigateAsync(string script)
+        {
+            if (!_loaded || _webView.CoreWebView2 == null) return;
+            await _webView.CoreWebView2.ExecuteScriptAsync(script);
+        }
+
+        private async Task<int> QueryIntAsync(string script)
+        {
+            try
+            {
+                string raw = await _webView.CoreWebView2.ExecuteScriptAsync(script);
+                if (int.TryParse(raw.Trim('"'), out int value)) return value;
+            }
+            catch
+            {
+            }
+            return 0;
+        }
+
+        private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            string json = e.WebMessageAsJson;
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action(() => HandleWebMessage(json)));
+                return;
+            }
+            HandleWebMessage(json);
+        }
+
+        private void HandleWebMessage(string json)
+        {
+            try
+            {
+                using (JsonDocument doc = JsonDocument.Parse(json))
+                {
+                    JsonElement root = doc.RootElement;
+                    if (root.TryGetProperty("type", out JsonElement type) &&
+                        type.GetString() == "change" &&
+                        root.TryGetProperty("index", out JsonElement indexElement) &&
+                        root.TryGetProperty("count", out JsonElement countElement))
+                    {
+                        int index = indexElement.GetInt32();
+                        int count = countElement.GetInt32();
+                        SetStatus("差异 " + (index + 1) + " / " + count);
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void SetStatus(string text)
+        {
+            if (InvokeRequired)
+            {
+                try
+                {
+                    BeginInvoke(new Action(() => SetStatus(text)));
+                }
+                catch
+                {
+                }
+                return;
+            }
+            _statusLabel.Text = text;
+        }
+
+        private void PrepareCache()
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string cacheDir = Path.Combine(local, "LadViewer", "cache", "html");
+            string oldHash = HashInputPath(_oldPath);
+            string newHash = HashInputPath(_newPath);
+            string fingerprint = RendererFingerprint();
+            string key = Sha256String(
+                CacheVersion + "|" + oldHash + "|" + newHash + "|" + _oldLabel + "|" + _newLabel + "|" +
+                _subtitle + "|embedded|" + fingerprint);
+            _cacheFile = Path.Combine(cacheDir, key + ".html");
+        }
+
+        private void SaveHtmlCache()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(_cacheFile));
+                File.Copy(_tempHtml, _cacheFile, true);
+            }
+            catch
+            {
+            }
+        }
+
+        private string RendererFingerprint()
+        {
+            var sb = new StringBuilder();
+            sb.Append(CacheVersion).Append('|');
+            sb.Append(FileFingerprint(Path.Combine(_toolRoot, "ladview.py")));
+            sb.Append(FileFingerprint(Path.Combine(_toolRoot, "ladview.config.json")));
+            string sourceDir = Path.Combine(_toolRoot, "ladview");
+            if (Directory.Exists(sourceDir))
+            {
+                foreach (string f in Directory.GetFiles(sourceDir, "*.py").OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                {
+                    sb.Append(FileFingerprint(f));
+                }
+                string assets = Path.Combine(sourceDir, "assets");
+                if (Directory.Exists(assets))
+                {
+                    foreach (string f in Directory.GetFiles(assets, "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                    {
+                        sb.Append(FileFingerprint(f));
+                    }
+                }
+            }
+            sb.Append(FileFingerprint(Path.Combine(_toolRoot, "bin", "LadToXml", "LadToXml.dll")));
+            sb.Append(FileFingerprint(Path.Combine(_toolRoot, "tools", "mlc_model.ps1")));
+            try
+            {
+                string configPath = Path.Combine(_toolRoot, "ladview.config.json");
+                if (File.Exists(configPath))
+                {
+                    using (JsonDocument doc = JsonDocument.Parse(File.ReadAllText(configPath)))
+                    {
+                        if (doc.RootElement.TryGetProperty("plctool_root", out JsonElement root))
+                        {
+                            string plctool = root.GetString();
+                            if (!string.IsNullOrEmpty(plctool))
+                            {
+                                sb.Append(FileFingerprint(Path.Combine(plctool, "bin", "PLC_Switch.dll")));
+                                sb.Append(FileFingerprint(Path.Combine(plctool, "bin", "PLCDataViewSDK.dll")));
+                            }
+                        }
+                        if (doc.RootElement.TryGetProperty("mlcedit_dir", out JsonElement mlc))
+                        {
+                            string mlcDir = mlc.GetString();
+                            if (!string.IsNullOrEmpty(mlcDir))
+                            {
+                                sb.Append(FileFingerprint(Path.Combine(mlcDir, "MLCEdit.exe")));
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return Sha256String(sb.ToString());
+        }
+
+        private static string FileFingerprint(string path)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                return info.FullName + "|" + info.Length + "|" + info.LastWriteTimeUtc.Ticks;
+            }
+            catch
+            {
+                return path + "|missing";
+            }
+        }
+
+        private static string HashInputPath(string path)
+        {
+            if (File.Exists(path)) return Sha256File(path);
+            if (Directory.Exists(path))
+            {
+                using (var sha = SHA256.Create())
+                {
+                    foreach (string file in Directory.GetFiles(path, "*", SearchOption.AllDirectories)
+                                                     .OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                    {
+                        byte[] name = Encoding.UTF8.GetBytes(file.Substring(path.Length).Replace('\\', '/'));
+                        sha.TransformBlock(name, 0, name.Length, null, 0);
+                        using (var stream = File.OpenRead(file))
+                        {
+                            var buffer = new byte[1024 * 1024];
+                            int read;
+                            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                            {
+                                sha.TransformBlock(buffer, 0, read, null, 0);
+                            }
+                        }
+                    }
+                    sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                    return Convert.ToHexString(sha.Hash);
+                }
+            }
+            throw new FileNotFoundException("Input not found: " + path);
+        }
+
+        private static string Sha256File(string path)
+        {
+            using (var sha = SHA256.Create())
+            using (var stream = File.OpenRead(path))
+            {
+                return Convert.ToHexString(sha.ComputeHash(stream));
+            }
+        }
+
+        private static string Sha256String(string value)
+        {
+            using (var sha = SHA256.Create())
+            {
+                return Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(value)));
+            }
+        }
+
+        private void CleanupTemp()
+        {
+            if (!string.IsNullOrEmpty(_tempHtml))
+            {
+                try { File.Delete(_tempHtml); } catch { }
+            }
+        }
+
+        private static string FindToolRoot()
+        {
+            var starts = new List<string>();
+            starts.Add(AppContext.BaseDirectory);
+            starts.Add(Directory.GetCurrentDirectory());
+            foreach (string start in starts)
+            {
+                DirectoryInfo dir;
+                try { dir = new DirectoryInfo(start); } catch { continue; }
+                for (int i = 0; i < 8 && dir != null; i++, dir = dir.Parent)
+                {
+                    if (File.Exists(Path.Combine(dir.FullName, "ladview.py")) &&
+                        Directory.Exists(Path.Combine(dir.FullName, "ladview")))
+                    {
+                        return dir.FullName;
+                    }
+                }
+            }
+            throw new DirectoryNotFoundException("找不到 ladview 工具目录（ladview.py）。");
+        }
+
+        private static string FindPython()
+        {
+            string path = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (string part in path.Split(';'))
+            {
+                string dir = part.Trim().Trim('"');
+                if (dir.Length == 0) continue;
+                try
+                {
+                    string candidate = Path.Combine(dir, "python.exe");
+                    if (File.Exists(candidate)) return candidate;
+                }
+                catch
+                {
+                }
+            }
+
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string programs = Path.Combine(local, "Programs", "Python");
+            if (Directory.Exists(programs))
+            {
+                foreach (string dir in Directory.GetDirectories(programs))
+                {
+                    string candidate = Path.Combine(dir, "python.exe");
+                    if (File.Exists(candidate)) return candidate;
+                }
+            }
+
+            string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            string launcher = Path.Combine(windows, "py.exe");
+            if (File.Exists(launcher)) return launcher;
+
+            return "python";
+        }
+    }
+}
