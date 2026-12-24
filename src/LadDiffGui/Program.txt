@@ -69,15 +69,17 @@ namespace LadDiffGui
         private string _newLabel;
         private string _subtitle;
         private string _userDataFolder;
+        private string _workNewPath;
         private Task _backendTask;
         private int _changeCount;
         private bool _loaded;
-        private const string CacheVersion = "html-v3";
+        private const string CacheVersion = "html-v4";
 
         public MainForm(string oldPath, string newPath)
         {
             _oldPath = oldPath;
             _newPath = newPath;
+            CreateWorkCopy();
 
             string oldName = Path.GetFileName(oldPath);
             string newName = Path.GetFileName(newPath);
@@ -251,6 +253,165 @@ namespace LadDiffGui
             }
         }
 
+        private void CreateWorkCopy()
+        {
+            try
+            {
+                if (File.Exists(_newPath) && string.Equals(Path.GetExtension(_newPath), ".lad", StringComparison.OrdinalIgnoreCase))
+                {
+                    _workNewPath = Path.Combine(Path.GetTempPath(), "ladview-work-" + Guid.NewGuid().ToString("N") + ".lad");
+                    File.Copy(_newPath, _workNewPath, true);
+                }
+                else
+                {
+                    _workNewPath = _newPath;
+                }
+            }
+            catch
+            {
+                _workNewPath = _newPath;
+            }
+        }
+
+        private async Task ReloadPageAsync(int? scrollRow)
+        {
+            if (_webView.CoreWebView2 == null) return;
+            try
+            {
+                _loaded = false;
+                _backendTask = PrepareBackendAsync();
+                await _backendTask;
+                SetStatus("正在加载图形页面…");
+                var loaded = new TaskCompletionSource<bool>();
+                EventHandler<CoreWebView2NavigationCompletedEventArgs> handler = null;
+                handler = (s, e) =>
+                {
+                    _webView.CoreWebView2.NavigationCompleted -= handler;
+                    loaded.TrySetResult(e.IsSuccess);
+                };
+                _webView.CoreWebView2.NavigationCompleted += handler;
+                _webView.CoreWebView2.Navigate(new Uri(_htmlPath).AbsoluteUri);
+                await loaded.Task;
+                _loaded = true;
+                _changeCount = await QueryIntAsync("window.ladviewChangeCount ? window.ladviewChangeCount() : 0");
+                _prevButton.Enabled = _changeCount > 0;
+                _nextButton.Enabled = _changeCount > 0;
+                if (_changeCount > 0)
+                {
+                    SetStatus("共 " + _changeCount + " 处差异");
+                    _webView.Focus();
+                }
+                else
+                {
+                    SetStatus("未发现差异");
+                }
+                if (scrollRow.HasValue)
+                {
+                    await _webView.CoreWebView2.ExecuteScriptAsync(
+                        "window.ladviewScrollToRow && window.ladviewScrollToRow(" + scrollRow.Value + ")");
+                }
+            }
+            catch (Exception ex)
+            {
+                SetStatus("刷新失败");
+                MessageBox.Show(this, ex.Message, "PLC Ladder Diff", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private async Task ApplyEditAsync(string editJson, int? row)
+        {
+            string editFile = Path.Combine(Path.GetTempPath(), "ladview-edit-" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                File.WriteAllText(editFile, "{\"edits\":[" + editJson + "]}", new UTF8Encoding(false));
+                string python = FindPython();
+                var psi = new ProcessStartInfo
+                {
+                    FileName = python,
+                    WorkingDirectory = _toolRoot,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8
+                };
+                psi.ArgumentList.Add(Path.Combine(_toolRoot, "ladview.py"));
+                psi.ArgumentList.Add("edit");
+                psi.ArgumentList.Add(_oldPath);
+                psi.ArgumentList.Add(_workNewPath);
+                psi.ArgumentList.Add("--edits");
+                psi.ArgumentList.Add(editFile);
+                SetStatus("正在应用编辑…");
+                using (var process = new Process { StartInfo = psi })
+                {
+                    process.Start();
+                    Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+                    Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+                    await process.WaitForExitAsync();
+                    string stdout = await stdoutTask;
+                    string stderr = await stderrTask;
+                    if (process.ExitCode != 0)
+                    {
+                        throw new Exception("编辑失败（Python exit " + process.ExitCode + "）。\n\n" + stderr + (string.IsNullOrWhiteSpace(stdout) ? "" : "\n\n" + stdout));
+                    }
+                }
+                await ReloadPageAsync(row);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("编辑失败");
+                MessageBox.Show(this, ex.Message, "PLC Ladder Diff", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                try { File.Delete(editFile); } catch { }
+            }
+        }
+
+        private async Task SaveWorkAsync()
+        {
+            try
+            {
+                if (string.Equals(_workNewPath, _newPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    SetStatus("当前输入不是 .lad，无法保存");
+                    return;
+                }
+                string backupDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LadViewer", "backups");
+                Directory.CreateDirectory(backupDir);
+                if (File.Exists(_newPath))
+                {
+                    File.Copy(_newPath, Path.Combine(backupDir, Path.GetFileNameWithoutExtension(_newPath) + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".lad"), true);
+                }
+                File.Copy(_workNewPath, _newPath, true);
+                SetStatus("已保存到 " + Path.GetFileName(_newPath));
+                await ReloadPageAsync(null);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("保存失败");
+                MessageBox.Show(this, ex.Message, "PLC Ladder Diff", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private async Task ReloadWorkAsync()
+        {
+            try
+            {
+                if (!string.Equals(_workNewPath, _newPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    File.Copy(_newPath, _workNewPath, true);
+                }
+                await ReloadPageAsync(null);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("重载失败");
+                MessageBox.Show(this, ex.Message, "PLC Ladder Diff", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
         private async Task InitializeAsync()
         {
             try
@@ -313,7 +474,13 @@ namespace LadDiffGui
 
         private async Task InitializeWebViewAsync()
         {
-            var environment = await CoreWebView2Environment.CreateAsync(null, _userDataFolder, null);
+            var options = new CoreWebView2EnvironmentOptions();
+            string debugPort = Environment.GetEnvironmentVariable("LADVIEW_WEBVIEW_DEBUG_PORT");
+            if (!string.IsNullOrEmpty(debugPort))
+            {
+                options.AdditionalBrowserArguments = "--remote-debugging-port=" + debugPort;
+            }
+            var environment = await CoreWebView2Environment.CreateAsync(null, _userDataFolder, options);
             await _webView.EnsureCoreWebView2Async(environment);
             _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
             _webView.CoreWebView2.Settings.AreDevToolsEnabled = false;
@@ -362,7 +529,7 @@ namespace LadDiffGui
             psi.ArgumentList.Add(script);
             psi.ArgumentList.Add("diff");
             psi.ArgumentList.Add(_oldPath);
-            psi.ArgumentList.Add(_newPath);
+            psi.ArgumentList.Add(_workNewPath);
             psi.ArgumentList.Add("-o");
             psi.ArgumentList.Add(_tempHtml);
             psi.ArgumentList.Add("--old-label");
@@ -409,26 +576,26 @@ namespace LadDiffGui
             return 0;
         }
 
-        private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        private async void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
             string json = e.WebMessageAsJson;
             if (InvokeRequired)
             {
-                BeginInvoke(new Action(() => HandleWebMessage(json)));
+                BeginInvoke(new Action(async () => await HandleWebMessageAsync(json)));
                 return;
             }
-            HandleWebMessage(json);
+            await HandleWebMessageAsync(json);
         }
 
-        private void HandleWebMessage(string json)
+        private async Task HandleWebMessageAsync(string json)
         {
             try
             {
                 using (JsonDocument doc = JsonDocument.Parse(json))
                 {
                     JsonElement root = doc.RootElement;
-                    if (root.TryGetProperty("type", out JsonElement type) &&
-                        type.GetString() == "change" &&
+                    string type = root.TryGetProperty("type", out JsonElement typeElement) ? typeElement.GetString() : "";
+                    if (type == "change" &&
                         root.TryGetProperty("index", out JsonElement indexElement) &&
                         root.TryGetProperty("count", out JsonElement countElement))
                     {
@@ -436,10 +603,29 @@ namespace LadDiffGui
                         int count = countElement.GetInt32();
                         SetStatus("差异 " + (index + 1) + " / " + count);
                     }
+                    else if (type == "ladview-edit" && root.TryGetProperty("edit", out JsonElement editElement))
+                    {
+                        int? row = null;
+                        if (root.TryGetProperty("row", out JsonElement rowElement) && rowElement.ValueKind == JsonValueKind.Number)
+                        {
+                            row = rowElement.GetInt32();
+                        }
+                        await ApplyEditAsync(editElement.GetRawText(), row);
+                    }
+                    else if (type == "ladview-save")
+                    {
+                        await SaveWorkAsync();
+                    }
+                    else if (type == "ladview-reload")
+                    {
+                        await ReloadWorkAsync();
+                    }
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                SetStatus("操作失败");
+                MessageBox.Show(this, ex.Message, "PLC Ladder Diff", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -464,7 +650,7 @@ namespace LadDiffGui
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             string cacheDir = Path.Combine(local, "LadViewer", "cache", "html");
             string oldHash = HashInputPath(_oldPath);
-            string newHash = HashInputPath(_newPath);
+            string newHash = HashInputPath(_workNewPath);
             string fingerprint = RendererFingerprint();
             string key = Sha256String(
                 CacheVersion + "|" + oldHash + "|" + newHash + "|" + _oldLabel + "|" + _newLabel + "|" +
@@ -605,6 +791,10 @@ namespace LadDiffGui
             if (!string.IsNullOrEmpty(_tempHtml))
             {
                 try { File.Delete(_tempHtml); } catch { }
+            }
+            if (!string.IsNullOrEmpty(_workNewPath) && !string.Equals(_workNewPath, _newPath, StringComparison.OrdinalIgnoreCase))
+            {
+                try { File.Delete(_workNewPath); } catch { }
             }
         }
 

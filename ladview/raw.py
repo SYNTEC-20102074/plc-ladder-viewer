@@ -101,7 +101,7 @@ def _cache_key(lad: Path, mlcdir: Path) -> str:
 
 
 def load_raw_model(lad_path: str | Path, mlcdir: str | Path | None = None,
-                   cfg: dict | None = None, cache: bool = True) -> RawModel:
+                   cfg: dict | None = None, cache: bool = True, timeout: int = 180) -> RawModel:
     lad = Path(lad_path).resolve()
     mlc = Path(mlcdir).resolve() if mlcdir else find_mlcedit_dir(cfg)
     if mlc is None:
@@ -155,7 +155,7 @@ def load_raw_model(lad_path: str | Path, mlcdir: str | Path | None = None,
                 "-LadFile", str(helper_lad), "-OutJson", str(out),
             ]
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180,
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
                                   creationflags=flags)
             if proc.returncode != 0 or not out.exists():
                 raise RuntimeError(
@@ -179,6 +179,37 @@ def load_raw_model(lad_path: str | Path, mlcdir: str | Path | None = None,
     return RawModel(source=str(lad), rows=rows)
 
 
+def apply_raw_patches(lad_path: str | Path, patches: Sequence[dict],
+                      mlcdir: str | Path | None = None, cfg: dict | None = None) -> None:
+    """Load the .lad in MLCEdit, apply byte/row/comment patches, and save it."""
+    lad = Path(lad_path).resolve()
+    mlc = Path(mlcdir).resolve() if mlcdir else find_mlcedit_dir(cfg)
+    if mlc is None:
+        raise RuntimeError("未找到 MLCEdit。请配置 mlcedit_dir。")
+    if not X86_POWERSHELL.exists():
+        raise RuntimeError(f"找不到 32 位 Windows PowerShell：{X86_POWERSHELL}")
+    with tempfile.TemporaryDirectory(prefix="ladview-edit-") as td:
+        apply_path = Path(td) / "apply.json"
+        out = Path(td) / "model.json"
+        apply_path.write_text(
+            json.dumps({"patches": list(patches)}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        cmd = [
+            str(X86_POWERSHELL), "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", str(HELPER), "-MlcDoc", str(mlc),
+            "-LadFile", str(lad), "-OutJson", str(out),
+            "-ApplyJson", str(apply_path),
+        ]
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180,
+                              creationflags=flags)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                "MLCEdit 保存失败：" + (proc.stderr or proc.stdout or "unknown error").strip()
+            )
+
+
 def _read_rows(path: Path) -> List[dict]:
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     rows = data.get("rows", [])
@@ -190,6 +221,11 @@ def _read_rows(path: Path) -> List[dict]:
             elif isinstance(imgs, int):
                 imgs = [imgs]
             cell["images"] = [str(x) for x in imgs]
+            opts = cell.get("typeOptions")
+            if isinstance(opts, dict):
+                cell["typeOptions"] = [opts]
+            elif opts is None:
+                cell["typeOptions"] = []
     return rows
 
 
@@ -308,6 +344,23 @@ def diff_raw_models(old: RawModel, new: RawModel) -> RawDiff:
     return result
 
 
+def _cell_tooltip(c: dict) -> str:
+    group = c.get("group", "")
+    if group in ("Contact", "Coil"):
+        return str(c.get("operand", ""))
+    if group in ("Function", "Timer", "Counter", "Axis", "Coord", "Tool",
+                 "Keyscan", "FileSys", "RS232", "External", "Flow"):
+        bits = [str(c.get("title", ""))]
+        if c.get("operand"):
+            bits.append(str(c.get("operand")))
+        if c.get("operand2"):
+            bits.append(str(c.get("operand2")))
+        return " ".join(x for x in bits if x)
+    if group == "HorizontalLink":
+        return "水平连接线"
+    return "空单元格"
+
+
 class RawSvgRenderer:
     def __init__(self, model: RawModel, diff: Optional[RawDiff] = None,
                  side: Optional[str] = None):
@@ -377,14 +430,60 @@ class RawSvgRenderer:
         row_num = i + 1
         ncls = "mlc-rownum" + (f" {st}" if st else "")
         self._text(ncls, 3, top + 29.5, str(row_num), max_width=GUTTER - 10)
+        # Full-row transparent hit target: right-clicking a row background (not
+        # just a component) still offers "use the left row".
+        self._append(
+            f'<rect class="mlc-row-hit" data-row="{i}" x="0" y="{_fmt(top)}" '
+            f'width="{_fmt(self.width)}" height="{_fmt(ROW_H)}" />'
+        )
         if row.get("isComment"):
             txt = _comment_text(str(row.get("comment", "")))
+            comment = str(row.get("comment", ""))
+            cls = "mlc-comment-row" + (f" {st}" if st else "")
+            self._append(
+                f'<g class="{cls}" data-row="{i}" data-kind="comment" data-comment={quoteattr(comment)} '
+                f'data-status={quoteattr(st or "")} data-x="{_fmt(GUTTER + 5)}" data-y="{_fmt(top + 18)}">'
+            )
             self._text("mlc-comment", GUTTER + 5, top + 28.5, txt)
+            self._append(
+                f'<rect class="mlc-comment-hit" x="{_fmt(GUTTER)}" y="{_fmt(top)}" '
+                f'width="600" height="{_fmt(ROW_H)}" />'
+            )
+            self._append('</g>')
             return
         for c in row.get("cells", []):
             idx = int(c.get("index", 0))
             x = GUTTER + idx * COL_W
             images = c.get("images") or []
+            cst = self._cell_status(i, idx)
+            span = max(1, len(images))
+            group = c.get("group", "")
+            bi = bool(c.get("biCell"))
+            type_options = c.get("typeOptions") or []
+            if isinstance(type_options, dict):
+                type_options = [type_options]
+            data = {
+                "row": i, "cell": idx, "kind": "cell", "group": group,
+                "bi": "1" if bi else "0", "x": _fmt(x), "y": _fmt(top),
+                "w": _fmt(span * COL_W), "images": ",".join(str(x) for x in images),
+                "operand": c.get("operand", ""), "operand2": c.get("operand2", ""),
+                "title": c.get("title", ""), "connect": int(c.get("connect", 0)),
+                "opcode": int(c.get("opcode", 0)), "nfunc": int(c.get("nFunc", 0)),
+                "op1mode": c.get("op1Mode", ""), "op2mode": c.get("op2Mode", ""),
+                "byteshex": c.get("bytesHex", ""), "shortcomment": c.get("shortComment", ""),
+                "shortcomment2": c.get("shortComment2", ""),
+                "typeoptions": json.dumps(type_options, ensure_ascii=False),
+                "status": cst or "",
+            }
+            attrs = " ".join(f"data-{k}={quoteattr(str(v))}" for k, v in data.items())
+            cell_class = "mlc-cell" + (f" {cst}" if cst else "")
+            self._append(f'<g class="{cell_class}" {attrs}>')
+            self._append(f'<title>{escape(_cell_tooltip(c))}</title>')
+            if cst:
+                self._append(
+                    f'<rect class="mlc-cell-bg {cst}" x="{_fmt(x)}" y="{_fmt(top)}" '
+                    f'width="{_fmt(span * COL_W)}" height="{_fmt(ROW_H)}" />'
+                )
             for k, image in enumerate(images):
                 self._append(f'<use href="#mlc-{escape(str(image))}" x="{_fmt(x + k * COL_W)}" y="{_fmt(top)}" />')
             conn = int(c.get("connect", 0))
@@ -392,7 +491,6 @@ class RawSvgRenderer:
                 self._line(x + 1, top, top + ROW_H / 2)
             if conn & 8:
                 self._line(x + 1, top + ROW_H / 2, top + ROW_H)
-            group = c.get("group", "")
             if group in ("Contact", "Coil"):
                 operand = c.get("operand", "")
                 self._text("mlc-label", x + 7, top + 46.5, operand, max_width=COL_W - 9, max_chars=16)
@@ -414,13 +512,17 @@ class RawSvgRenderer:
                 title = c.get("title", "")
                 self._text("mlc-func-title", x + 32, top + 28.5, title,
                            max_width=COL_W - 35, max_chars=16)
-            cst = self._cell_status(i, idx)
             if cst:
-                span = max(1, len(images))
                 self._append(
                     f'<rect class="mlc-outline {cst}" x="{_fmt(x + 1)}" y="{_fmt(top + 1)}" '
                     f'width="{_fmt(span * COL_W - 2)}" height="{_fmt(ROW_H - 2)}" />'
                 )
+            self._append(
+                f'<rect class="mlc-cell-hit" x="{_fmt(x)}" y="{_fmt(top)}" '
+                f'width="{_fmt(span * COL_W)}" height="{_fmt(ROW_H)}" />'
+            )
+            self._append('</g>')
+
 
     def render(self) -> Tuple[str, SvgLayout]:
         self._append(f'<rect class="mlc-header" x="0" y="{_fmt(self.header_top)}" width="{_fmt(self.width)}" height="{_fmt(SECTION_HEADER_H)}" />')

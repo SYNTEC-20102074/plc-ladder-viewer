@@ -8,6 +8,7 @@ src/LadToXml/obj/
 Thumbs.db
 src/LadDiffGui/bin/
 src/LadDiffGui/obj/
+bin/LadDiffGui/Microsoft.Web.WebView2.*.xml
 
 # Local generated test data and unrelated workspace experiments
 /cnc_converted_CHT/

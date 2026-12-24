@@ -1,7 +1,8 @@
-param(
+﻿param(
     [Parameter(Mandatory=$true)][string]$MlcDoc,
     [Parameter(Mandatory=$true)][string]$LadFile,
     [Parameter(Mandatory=$true)][string]$OutJson,
+    [string]$ApplyJson = '',
     [int]$ProbeLine = 0
 )
 $ErrorActionPreference = 'Stop'
@@ -32,6 +33,67 @@ $getShort = $commentType.GetMethod('GetCellShortComment', [System.Reflection.Bin
 
 function Invoke-Plc($method, [object[]]$arguments) {
     return $method.Invoke($null, $arguments)
+}
+
+function Convert-HexToBytes([string]$hex) {
+    if ($null -eq $hex) { return ,([byte[]]@()) }
+    $hex = $hex -replace '[^0-9A-Fa-f]', ''
+    $bytes = New-Object byte[] ([int]($hex.Length / 2))
+    for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($hex.Substring($i * 2, 2), 16) }
+    return ,$bytes
+}
+
+$typeOptionMap = @{}
+for ($code = 0; $code -lt 256; $code++) {
+    $p = Invoke-Plc $convertOp @([byte]$code)
+    $g = $p.group.ToString()
+    if ($g -eq 'Contact' -or $g -eq 'Coil') {
+        $nf = [int]$p.nFunc
+        $key = "$g|$nf"
+        if (-not $typeOptionMap.ContainsKey($key)) {
+            if ($g -eq 'Contact') {
+                $imgs = if (($nf % 2) -eq 0) { @(1021) } else { @(1022) }
+                $label = if (($nf % 2) -eq 0) { '常开触点' } else { '常闭触点' }
+            } else {
+                $imgs = @(1027 + $nf)
+                $coilLabels = @('普通线圈','置位线圈','复位线圈','上升沿线圈','下降沿线圈','线圈类型5')
+                $label = if ($nf -ge 0 -and $nf -lt $coilLabels.Count) { $coilLabels[$nf] } else { "线圈类型$nf" }
+            }
+            $typeOptionMap[$key] = [ordered]@{ kind=$g; nFunc=$nf; opcode=$code; images=$imgs; label=$label; op1Mode=$p.op1addrmode.ToString(); op2Mode=$p.op2addrmode.ToString() }
+        }
+    }
+}
+
+# Optional edits are applied by the Python edit command before the model is read back.
+if ($ApplyJson -ne '') {
+    $apply = Get-Content -LiteralPath $ApplyJson -Raw -Encoding UTF8 | ConvertFrom-Json
+    $patches = @($apply.patches)
+    foreach ($patch in $patches) {
+        $ri = [int]$patch.row
+        if ($ri -lt 0 -or $ri -ge $data.Count) { continue }
+        $row = $data[$ri]
+        if ($patch.PSObject.Properties.Name -contains 'rowHex') {
+            $bytes = Convert-HexToBytes ([string]$patch.rowHex)
+            if ($bytes.Length -eq 40 -and $null -ne $row.PlcBuf) {
+                [Array]::Copy($bytes, 0, $row.PlcBuf, 0, 40)
+            }
+        }
+        if ($patch.PSObject.Properties.Name -contains 'bytesHex' -and $patch.PSObject.Properties.Name -contains 'cell') {
+            $bytes = Convert-HexToBytes ([string]$patch.bytesHex)
+            $off = [int]$patch.cell * 4
+            if ($null -ne $row.PlcBuf -and $off -ge 0 -and ($off + $bytes.Length) -le 40) {
+                [Array]::Copy($bytes, 0, $row.PlcBuf, $off, $bytes.Length)
+            }
+        }
+        if ($patch.PSObject.Properties.Name -contains 'comment') {
+            $row.Comment = [string]$patch.comment
+            $data[$ri] = $row
+        }
+    }
+    $savePath = (Resolve-Path -LiteralPath $LadFile).Path
+    $saveMethod = $mainType.GetMethod('SaveFile', [System.Reflection.BindingFlags]'Instance,NonPublic', $null, [Type[]]@([string]), $null)
+    if ($null -eq $saveMethod) { throw 'MLCEdit SaveFile(string) method not found' }
+    $saveMethod.Invoke($form, @($savePath)) | Out-Null
 }
 
 $rows = New-Object System.Collections.ArrayList
@@ -128,6 +190,10 @@ for ($rowIndex = 0; $rowIndex -lt $data.Count; $rowIndex++) {
                 operand2 = $operand2
                 shortComment = $short1
                 shortComment2 = $short2
+                bytesHex = ([BitConverter]::ToString($cellBuf) -replace '-', '')
+                op1Mode = $plcop.op1addrmode.ToString()
+                op2Mode = $plcop.op2addrmode.ToString()
+                typeOptions = @($typeOptionMap.Values | Where-Object { $_.kind -eq $groupName -and $_.op1Mode -eq $plcop.op1addrmode.ToString() -and $_.op2Mode -eq $plcop.op2addrmode.ToString() })
             })
             if ($isBi) { $i += 2 } else { $i++ }
         }
@@ -138,6 +204,7 @@ for ($rowIndex = 0; $rowIndex -lt $data.Count; $rowIndex++) {
         commentType = [int]$row.CommentType
         comment = [string]$row.Comment
         labelName = [string]$row.LabelName
+        bytesHex = ([BitConverter]::ToString($row.PlcBuf) -replace '-', '')
         cells = $cells
     })
     if ($ProbeLine -gt 0 -and ($rowIndex + 1) -ge $ProbeLine -and ($rowIndex + 1) -le ($ProbeLine + 2)) {

@@ -213,6 +213,248 @@ body.theme-mlcedit.embedded header.top .toolbar { margin-top: 0; }
 """
 
 
+EDIT_CSS = '\n#ladview-save, #ladview-reload { display: none; }\nbody.ladview-editable #ladview-save, body.ladview-editable #ladview-reload { display: inline-block; }\nbody.ladview-editable #ladview-save { background: #eff6ff; border-color: #93c5fd; color: #1d4ed8; }\nbody.ladview-editable #ladview-reload { background: #fff; }\nbody.ladview-editable .viewport[data-side="new"] .mlc-cell,\nbody.ladview-editable .viewport[data-side="new"] .mlc-comment-row { cursor: context-menu; }\n.ladview-menu { position: fixed; z-index: 1000; min-width: 214px; padding: 5px; background: #fff;\n  border: 1px solid #cbd5e1; border-radius: 8px; box-shadow: 0 10px 28px rgba(15,23,42,.18); }\n.ladview-menu[hidden] { display: none; }\n.ladview-menu button { display: block; width: 100%; border: 0; background: transparent; text-align: left;\n  padding: 7px 9px; border-radius: 5px; color: #1e293b; font: inherit; font-size: 12px; cursor: pointer; }\n.ladview-menu button:hover { background: #eff6ff; }\n.ladview-menu button.danger { color: #b91c1c; }\n.ladview-menu hr { border: 0; border-top: 1px solid #e2e8f0; margin: 4px 2px; }\n.ladview-menu button:disabled { opacity: .4; pointer-events: none; }\n.ladview-dialog { position: fixed; inset: 0; z-index: 1100; background: rgba(15,23,42,.35);\n  display: flex; align-items: center; justify-content: center; padding: 20px; }\n.ladview-dialog[hidden] { display: none; }\n.ladview-dialog-card { width: min(500px, 100%); background: #fff; border-radius: 11px;\n  box-shadow: 0 20px 50px rgba(15,23,42,.3); padding: 16px; }\n.ladview-dialog-card h3 { margin: 0 0 10px; font-size: 15px; color: #0f172a; }\n.ladview-dialog-sub { color: #64748b; font-size: 11px; margin: -4px 0 10px; word-break: break-all; }\n.ladview-field { display: flex; flex-direction: column; gap: 4px; margin: 9px 0; font-size: 12px; color: #334155; }\n.ladview-field input, .ladview-field select, .ladview-field textarea {\n  width: 100%; border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px 9px; font: inherit; color: #0f172a; background: #fff; }\n.ladview-field textarea { min-height: 76px; resize: vertical; }\n.ladview-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }\n.ladview-dialog-actions button { height: 32px; padding: 0 16px; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; }\n.ladview-dialog-actions button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }\n'
+
+
+
+EDIT_CONTROLS = """
+    <button class="tool" id="ladview-save" type="button" title="把右侧编辑写回新版本 .lad">保存</button>
+    <button class="tool" id="ladview-reload" type="button" title="丢弃右侧未保存的编辑并重新对比">重载</button>
+"""
+
+EDIT_MARKUP = """
+<div id="ladview-menu" class="ladview-menu" hidden></div>
+<div id="ladview-dialog" class="ladview-dialog" hidden>
+  <div class="ladview-dialog-card">
+    <h3 id="ladview-dialog-title">编辑元件</h3>
+    <div id="ladview-dialog-body"></div>
+    <div class="ladview-dialog-actions">
+      <button type="button" class="tool" id="ladview-dialog-cancel">取消</button>
+      <button type="button" class="tool primary" id="ladview-dialog-ok">确定</button>
+    </div>
+  </div>
+</div>
+"""
+
+EDIT_SCRIPT = r"""
+<script>
+(function() {
+  const host = window.chrome && window.chrome.webview;
+  if (!host) return;
+  const newViewport = document.querySelector('.viewport[data-side="new"]');
+  if (!newViewport) return;
+  const firstCell = newViewport.querySelector('g.mlc-cell, g.mlc-comment-row');
+  if (!firstCell) return;
+
+  const menu = document.getElementById('ladview-menu');
+  const dialog = document.getElementById('ladview-dialog');
+  const dialogTitle = document.getElementById('ladview-dialog-title');
+  const dialogBody = document.getElementById('ladview-dialog-body');
+  const dialogOk = document.getElementById('ladview-dialog-ok');
+  const dialogCancel = document.getElementById('ladview-dialog-cancel');
+  const saveBtn = document.getElementById('ladview-save');
+  const reloadBtn = document.getElementById('ladview-reload');
+  let dialogSubmit = null;
+
+  document.body.classList.add('ladview-editable');
+  if (saveBtn) saveBtn.addEventListener('click', () => host.postMessage({type: 'ladview-save'}));
+  if (reloadBtn) reloadBtn.addEventListener('click', () => host.postMessage({type: 'ladview-reload'}));
+
+  function sendEdit(edit, row) {
+    host.postMessage({type: 'ladview-edit', edit: edit, row: row === undefined ? null : row});
+  }
+  function closeMenu() { menu.hidden = true; menu.innerHTML = ''; }
+  function closeDialog() { dialog.hidden = true; dialogBody.innerHTML = ''; dialogSubmit = null; }
+  document.addEventListener('click', (e) => { if (!menu.hidden && !menu.contains(e.target)) closeMenu(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMenu(); closeDialog(); } });
+  dialogCancel.addEventListener('click', closeDialog);
+  dialog.addEventListener('mousedown', (e) => { if (e.target === dialog) closeDialog(); });
+
+  function openDialog(title, bodyBuilder, submit) {
+    dialogTitle.textContent = title;
+    dialogBody.innerHTML = '';
+    bodyBuilder(dialogBody);
+    dialogSubmit = submit;
+    dialog.hidden = false;
+  }
+  dialogOk.addEventListener('click', () => {
+    if (dialogSubmit && dialogSubmit() !== false) closeDialog();
+  });
+
+  function field(label, el) {
+    const wrap = document.createElement('label');
+    wrap.className = 'ladview-field';
+    const span = document.createElement('span');
+    span.textContent = label;
+    wrap.appendChild(span);
+    wrap.appendChild(el);
+    return wrap;
+  }
+  function input(value, placeholder) {
+    const el = document.createElement('input');
+    el.type = 'text';
+    el.value = value || '';
+    el.placeholder = placeholder || '';
+    return el;
+  }
+  const functionGroups = new Set(['Function','Timer','Counter','Axis','Coord','Tool','Keyscan','FileSys','RS232','External']);
+
+  function openCellDialog(cell) {
+    const d = cell.dataset;
+    const row = parseInt(d.row, 10), ci = parseInt(d.cell, 10);
+    const group = d.group || '';
+    if (!functionGroups.has(group) && group !== 'Contact' && group !== 'Coil') {
+      openDialog('编辑元件', (body) => {
+        const p = document.createElement('div');
+        p.className = 'ladview-dialog-sub';
+        p.textContent = '这个单元格不是可编辑元件，可以用右键菜单添加横线或转换类型。';
+        body.appendChild(p);
+      }, () => true);
+      return;
+    }
+    let opts = [];
+    try { opts = JSON.parse(d.typeoptions || '[]'); } catch (e) { opts = []; }
+    if (opts && !Array.isArray(opts)) opts = [opts];
+    const curOpcode = parseInt(d.opcode || '0', 10);
+    let typeSel = null, op1 = null, op2 = null;
+    openDialog('编辑元件', (body) => {
+      const sub = document.createElement('div');
+      sub.className = 'ladview-dialog-sub';
+      sub.textContent = '行 ' + (row + 1) + ' · 列 ' + (ci + 1) + ' · ' + (d.title || group || '元件');
+      body.appendChild(sub);
+      if (opts.length > 1) {
+        typeSel = document.createElement('select');
+        opts.forEach((o, idx) => {
+          const opt = document.createElement('option');
+          opt.value = String(o.opcode);
+          opt.textContent = o.label || ('类型 ' + idx);
+          if (parseInt(o.opcode, 10) === curOpcode) opt.selected = true;
+          typeSel.appendChild(opt);
+        });
+        body.appendChild(field('元件类型', typeSel));
+      }
+      if (group === 'Contact' || group === 'Coil' || functionGroups.has(group)) {
+        op1 = input(d.operand || '', '操作数');
+        body.appendChild(field('操作数', op1));
+      }
+      if (functionGroups.has(group)) {
+        op2 = input(d.operand2 || '', '第二个操作数');
+        body.appendChild(field('操作数 2', op2));
+      }
+    }, () => {
+      const edit = {action: 'edit', row: row, cell: ci};
+      if (typeSel) edit.typeOpcode = parseInt(typeSel.value, 10);
+      if (op1) edit.operand = op1.value.trim();
+      if (op2) edit.operand2 = op2.value.trim();
+      sendEdit(edit, row);
+      return true;
+    });
+  }
+
+  function openCommentDialog(group) {
+    const row = parseInt(group.dataset.row, 10);
+    let ta = null;
+    openDialog('编辑行注释', (body) => {
+      const sub = document.createElement('div');
+      sub.className = 'ladview-dialog-sub';
+      sub.textContent = '行 ' + (row + 1);
+      body.appendChild(sub);
+      ta = document.createElement('textarea');
+      ta.value = group.dataset.comment || '';
+      body.appendChild(field('注释', ta));
+    }, () => {
+      sendEdit({action: 'row-edit', row: row, comment: ta.value}, row);
+      return true;
+    });
+  }
+
+  function openMenu(x, y, items) {
+    menu.innerHTML = '';
+    items.forEach((item) => {
+      if (item === '-') { menu.appendChild(document.createElement('hr')); return; }
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = item.label;
+      if (item.danger) b.classList.add('danger');
+      if (item.disabled) b.disabled = true;
+      b.addEventListener('click', () => { closeMenu(); item.fn(); });
+      menu.appendChild(b);
+    });
+    menu.hidden = false;
+    const rect = menu.getBoundingClientRect();
+    menu.style.left = Math.max(4, Math.min(x, window.innerWidth - rect.width - 6)) + 'px';
+    menu.style.top = Math.max(4, Math.min(y, window.innerHeight - rect.height - 6)) + 'px';
+  }
+
+  function cellMenu(cell, x, y) {
+    const d = cell.dataset;
+    const row = parseInt(d.row, 10), ci = parseInt(d.cell, 10);
+    const group = d.group || '';
+    const isCell = functionGroups.has(group) || group === 'Contact' || group === 'Coil';
+    const hasBi = d.bi === '1';
+    openMenu(x, y, [
+      {label: '使用左边栏位（此元件）', fn: () => sendEdit({action: 'use-left', row: row, cell: ci, scope: 'cell'}, row)},
+      {label: '使用左边栏位（整行）', fn: () => sendEdit({action: 'use-left', row: row, scope: 'row'}, row)},
+      '-',
+      {label: '编辑元件…', fn: () => openCellDialog(cell)},
+      {label: '删除元件（保留横线）', fn: () => sendEdit({action: 'delete', row: row, cell: ci}, row), disabled: !isCell},
+      {label: '添加横线', fn: () => sendEdit({action: 'add-line', row: row, cell: ci}, row)},
+      {label: '添加上竖线', fn: () => sendEdit({action: 'vertical', row: row, cell: ci, up: true, down: false}, row)},
+      {label: '添加下竖线', fn: () => sendEdit({action: 'vertical', row: row, cell: ci, up: false, down: true}, row)},
+      {label: '清除竖线', fn: () => sendEdit({action: 'vertical', row: row, cell: ci, up: false, down: false}, row)},
+      {label: '清空此格', fn: () => sendEdit({action: 'clear-cell', row: row, cell: ci}, row), danger: true},
+    ]);
+  }
+
+  function commentMenu(group, x, y) {
+    const row = parseInt(group.dataset.row, 10);
+    openMenu(x, y, [
+      {label: '使用左边栏位（整行）', fn: () => sendEdit({action: 'use-left', row: row, scope: 'row'}, row)},
+      {label: '编辑注释…', fn: () => openCommentDialog(group)},
+    ]);
+  }
+
+  function rowMenu(row, x, y) {
+    openMenu(x, y, [
+      {label: '使用左边栏位（整行）', fn: () => sendEdit({action: 'use-left', row: row, scope: 'row'}, row)},
+      {label: '编辑注释…', fn: () => {
+        const g = newViewport.querySelector('g.mlc-comment-row[data-row="' + row + '"]');
+        if (g) openCommentDialog(g);
+      }, disabled: !newViewport.querySelector('g.mlc-comment-row[data-row="' + row + '"]')},
+    ]);
+  }
+
+  newViewport.addEventListener('contextmenu', (event) => {
+    const cell = event.target.closest('g.mlc-cell');
+    const comment = event.target.closest('g.mlc-comment-row');
+    const rowHit = event.target.closest('.mlc-row-hit');
+    if (!cell && !comment && !rowHit) return;
+    event.preventDefault();
+    if (cell) cellMenu(cell, event.clientX, event.clientY);
+    else if (comment) commentMenu(comment, event.clientX, event.clientY);
+    else rowMenu(parseInt(rowHit.dataset.row, 10), event.clientX, event.clientY);
+  });
+
+  newViewport.addEventListener('dblclick', (event) => {
+    const cell = event.target.closest('g.mlc-cell');
+    const comment = event.target.closest('g.mlc-comment-row');
+    if (cell) { event.preventDefault(); openCellDialog(cell); }
+    else if (comment) { event.preventDefault(); openCommentDialog(comment); }
+  });
+
+  window.ladviewScrollToRow = function(row) {
+    const g = newViewport.querySelector('g.mlc-cell[data-row="' + row + '"], g.mlc-comment-row[data-row="' + row + '"]');
+    if (!g) return false;
+    const r = g.getBoundingClientRect();
+    const vr = newViewport.getBoundingClientRect();
+    newViewport.scrollTop += r.top - vr.top - 90;
+    return true;
+  };
+})();
+</script>
+"""
+
+
 def build_html(
     *,
     title: str,
@@ -234,6 +476,11 @@ def build_html(
     is_diff = svg_new is not None and diff is not None
     row_base = 1 if theme == "mlcedit" else 0
     theme_css = MLCEDIT_PAGE_CSS if theme == "mlcedit" else ""
+    can_edit = is_diff and theme == "mlcedit" and svg_new is not None
+    edit_css = EDIT_CSS if can_edit else ""
+    edit_controls = EDIT_CONTROLS if can_edit else ""
+    edit_markup = EDIT_MARKUP if can_edit else ""
+    edit_script = EDIT_SCRIPT if can_edit else ""
     changes_html = ""
     summary = ""
     legend = ""
@@ -329,7 +576,7 @@ def build_html(
   --del: #dc2626;
   --del-bg: #fee2e2;
   --mod: #d97706;
-  --mod-bg: #fef3c7;
+  --mod-bg: #fff4dc;
   --sidebar-width: 220px;
 }}
 * {{ box-sizing: border-box; }}
@@ -421,6 +668,7 @@ button.change.mod .change-kind {{ background: var(--mod-bg); color: #92400e; }}
   .sidebar {{ display: none; }}
 }}
 {theme_css}
+{edit_css}
 </style>
 </head>
 <body class="theme-{theme}{' embedded' if embedded else ''}">
@@ -437,6 +685,7 @@ button.change.mod .change-kind {{ background: var(--mod-bg); color: #92400e; }}
     {sync_control}
     <label class="check grid-check"><input type="checkbox" id="show-grid" checked> 网格</label>
     {summary}
+    {edit_controls}
   </div>
   {warn_html}
 </header>
@@ -446,6 +695,7 @@ button.change.mod .change-kind {{ background: var(--mod-bg); color: #92400e; }}
     {panes}
   </section>
 </main>
+{edit_markup}
 <script>
 (function() {{
   const panes = Array.from(document.querySelectorAll('.viewport'));
@@ -634,6 +884,7 @@ button.change.mod .change-kind {{ background: var(--mod-bg); color: #92400e; }}
   setTimeout(() => fitAndApply(zoom), 150);
 }})();
 </script>
+{edit_script}
 </body>
 </html>
 """
