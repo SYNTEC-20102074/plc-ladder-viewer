@@ -23,6 +23,8 @@ class Change:
     old_end_y: Optional[int] = None
     new_end_y: Optional[int] = None
     row_count: int = 1
+    old_display_y: Optional[int] = None
+    new_display_y: Optional[int] = None
 
 
 def group_changes(changes: Sequence[Change]) -> List[Change]:
@@ -48,6 +50,7 @@ def group_changes(changes: Sequence[Change]) -> List[Change]:
                 old_end_y=ch.old_end_y if ch.old_end_y is not None else ch.old_y,
                 new_end_y=ch.new_end_y if ch.new_end_y is not None else ch.new_y,
                 row_count=ch.row_count or 1,
+                old_display_y=ch.old_display_y, new_display_y=ch.new_display_y,
             )
             out.append(current)
             continue

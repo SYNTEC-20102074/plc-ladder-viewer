@@ -56,6 +56,9 @@ class RawDiff:
     new_row_status: Dict[int, str] = field(default_factory=dict)
     old_cell_status: Dict[Tuple[int, int], str] = field(default_factory=dict)
     new_cell_status: Dict[Tuple[int, int], str] = field(default_factory=dict)
+    display_rows: List[Tuple[Optional[int], Optional[int]]] = field(default_factory=list)
+    old_display: Dict[int, int] = field(default_factory=dict)
+    new_display: Dict[int, int] = field(default_factory=dict)
 
 
 def find_mlcedit_dir(cfg: dict | None = None) -> Optional[Path]:
@@ -284,14 +287,18 @@ def diff_raw_models(old: RawModel, new: RawModel) -> RawDiff:
     b = [_row_signature(r) for r in new.rows]
     sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
     block_id = 0
+    display: List[Tuple[Optional[int], Optional[int]]] = []
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag == "equal":
+            for k in range(i2 - i1):
+                display.append((i1 + k, j1 + k))
             continue
         block_id += 1
         if tag == "replace":
             n = min(i2 - i1, j2 - j1)
             for k in range(n):
                 oi, ni = i1 + k, j1 + k
+                display.append((oi, ni))
                 orow, nrow = old.rows[oi], new.rows[ni]
                 result.old_row_status[oi] = "mod"
                 result.new_row_status[ni] = "mod"
@@ -310,6 +317,7 @@ def diff_raw_models(old: RawModel, new: RawModel) -> RawDiff:
                     result.new_cell_status[(ni, idx)] = "mod"
                     result.stats.modified_objects += 1
             for oi in range(i1 + n, i2):
+                display.append((oi, None))
                 result.old_row_status[oi] = "del"
                 result.stats.removed_rows += 1
                 result.changes.append(Change(
@@ -318,6 +326,7 @@ def diff_raw_models(old: RawModel, new: RawModel) -> RawDiff:
                     details=[_row_summary(old.rows[oi])], block=block_id,
                 ))
             for ni in range(j1 + n, j2):
+                display.append((None, ni))
                 result.new_row_status[ni] = "add"
                 result.stats.added_rows += 1
                 result.changes.append(Change(
@@ -327,6 +336,7 @@ def diff_raw_models(old: RawModel, new: RawModel) -> RawDiff:
                 ))
         elif tag == "delete":
             for oi in range(i1, i2):
+                display.append((oi, None))
                 result.old_row_status[oi] = "del"
                 result.stats.removed_rows += 1
                 result.changes.append(Change(
@@ -336,6 +346,7 @@ def diff_raw_models(old: RawModel, new: RawModel) -> RawDiff:
                 ))
         elif tag == "insert":
             for ni in range(j1, j2):
+                display.append((None, ni))
                 result.new_row_status[ni] = "add"
                 result.stats.added_rows += 1
                 result.changes.append(Change(
@@ -343,6 +354,21 @@ def diff_raw_models(old: RawModel, new: RawModel) -> RawDiff:
                     kind="row", status="add", new_y=ni,
                     details=[_row_summary(new.rows[ni])], block=block_id,
                 ))
+    result.display_rows = display
+    for pos, (oi, ni) in enumerate(display):
+        if oi is not None:
+            result.old_display[oi] = pos
+        if ni is not None:
+            result.new_display[ni] = pos
+    for ch in result.changes:
+        if ch.old_y is not None:
+            ch.old_display_y = result.old_display.get(ch.old_y)
+        if ch.new_y is not None:
+            ch.new_display_y = result.new_display.get(ch.new_y)
+        if ch.old_display_y is None and ch.new_display_y is not None:
+            ch.old_display_y = ch.new_display_y
+        if ch.new_display_y is None and ch.old_display_y is not None:
+            ch.new_display_y = ch.old_display_y
     return result
 
 
@@ -373,11 +399,16 @@ class RawSvgRenderer:
         self.width = GUTTER + 10 * COL_W + MARGIN_RIGHT
         self.header_top = TOP_PAD
         self.rows_top = TOP_PAD + SECTION_HEADER_H + 3
-        self.height = self.rows_top + max(1, model.line_count) * ROW_H + 4
+        self.display_rows = (
+            list(diff.display_rows) if diff is not None and diff.display_rows
+            else [(i, i) for i in range(model.line_count)]
+        )
+        self.rows_count = len(self.display_rows)
+        self.height = self.rows_top + max(1, self.rows_count) * ROW_H + 4
         self.layout = SvgLayout(self.width, self.height, {
             SECTION_KEY: SectionLayout(
                 key=SECTION_KEY, header_top=self.header_top, rows_top=self.rows_top,
-                rows=max(1, model.line_count), min_y=0, max_y=max(0, model.line_count - 1),
+                rows=max(1, self.rows_count), min_y=0, max_y=max(0, self.rows_count - 1),
                 row_h=ROW_H,
             )
         })
@@ -420,22 +451,28 @@ class RawSvgRenderer:
             f'x2="{_fmt(x)}" y2="{_fmt(y2)}" />'
         )
 
-    def _render_row(self, i: int, row: dict) -> None:
-        top = self._sy(i)
-        st = self._status(i)
+    def _render_row(self, display_i: int, model_i: Optional[int], row: Optional[dict]) -> None:
+        top = self._sy(display_i)
+        if row is None:
+            self._append(
+                f'<rect class="mlc-filler" x="0" y="{_fmt(top)}" width="{_fmt(self.width)}" '
+                f'height="{_fmt(ROW_H)}" />'
+            )
+            return
+        st = self._status(model_i)
         if st:
             band_cls = "mlc-band " + st
             self._append(
                 f'<rect class="{band_cls}" x="0" y="{_fmt(top)}" width="{_fmt(self.width)}" '
                 f'height="{_fmt(ROW_H)}" />'
             )
-        row_num = i + 1
+        row_num = model_i + 1
         ncls = "mlc-rownum" + (f" {st}" if st else "")
         self._text(ncls, 3, top + 29.5, str(row_num), max_width=GUTTER - 10)
         # Full-row transparent hit target: right-clicking a row background (not
         # just a component) still offers "use the left row".
         self._append(
-            f'<rect class="mlc-row-hit" data-row="{i}" x="0" y="{_fmt(top)}" '
+            f'<rect class="mlc-row-hit" data-row="{model_i}" data-display-row="{display_i}" x="0" y="{_fmt(top)}" '
             f'width="{_fmt(self.width)}" height="{_fmt(ROW_H)}" />'
         )
         if row.get("isComment"):
@@ -443,7 +480,7 @@ class RawSvgRenderer:
             comment = str(row.get("comment", ""))
             cls = "mlc-comment-row" + (f" {st}" if st else "")
             self._append(
-                f'<g class="{cls}" data-row="{i}" data-kind="comment" data-comment={quoteattr(comment)} '
+                f'<g class="{cls}" data-row="{model_i}" data-display-row="{display_i}" data-kind="comment" data-comment={quoteattr(comment)} '
                 f'data-status={quoteattr(st or "")} data-x="{_fmt(GUTTER + 5)}" data-y="{_fmt(top + 18)}">'
             )
             self._text("mlc-comment", GUTTER + 5, top + 28.5, txt)
@@ -457,7 +494,7 @@ class RawSvgRenderer:
             idx = int(c.get("index", 0))
             x = GUTTER + idx * COL_W
             images = c.get("images") or []
-            cst = self._cell_status(i, idx)
+            cst = self._cell_status(model_i, idx)
             span = max(1, len(images))
             group = c.get("group", "")
             bi = bool(c.get("biCell"))
@@ -465,7 +502,7 @@ class RawSvgRenderer:
             if isinstance(type_options, dict):
                 type_options = [type_options]
             data = {
-                "row": i, "cell": idx, "kind": "cell", "group": group,
+                "row": model_i, "display-row": display_i, "cell": idx, "kind": "cell", "group": group,
                 "bi": "1" if bi else "0", "x": _fmt(x), "y": _fmt(top),
                 "w": _fmt(span * COL_W), "images": ",".join(str(x) for x in images),
                 "operand": c.get("operand", ""), "operand2": c.get("operand2", ""),
@@ -532,13 +569,15 @@ class RawSvgRenderer:
             f'<text class="mlc-header-title" x="7" y="{_fmt(self.header_top + 19)}">'
             f'{escape(SECTION_TITLE)}</text>'
         )
-        rows = len(self.model.rows)
+        rows = self.rows_count
         self._append(
             f'<text class="mlc-header-meta" x="{_fmt(self.width - 9)}" '
-            f'y="{_fmt(self.header_top + 19)}">{rows} lines · MLCEdit raw cells</text>'
+            f'y="{_fmt(self.header_top + 19)}">{len(self.model.rows)} lines · MLCEdit raw cells</text>'
         )
-        for i, row in enumerate(self.model.rows):
-            self._render_row(i, row)
+        for display_i, (oi, ni) in enumerate(self.display_rows):
+            model_i = oi if self.side == "old" else (ni if self.side == "new" else oi)
+            row = self.model.rows[model_i] if model_i is not None else None
+            self._render_row(display_i, model_i, row)
         # MLCEdit draws the power/ground rails after all cells, at x=1 and
         # x=10*cellWidth-1 inside the ladder area.  They must be appended
         # after the row bands or added/modified bands hide them.

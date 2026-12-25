@@ -107,6 +107,7 @@ svg { background: #ffffff; }
 .mlc-cell-bg.del { fill: #fff1f1; }
 .mlc-cell-bg.mod { fill: #fff1d6; }
 .mlc-cell-hit, .mlc-comment-hit, .mlc-row-hit { fill: transparent; pointer-events: all; }
+.mlc-filler { fill: #e5e7eb; }
 .mlc-cell.mod .mlc-label, .mlc-cell.mod .mlc-func-title, .mlc-cell.mod .mlc-func-op { fill: #b45309; }
 .mlc-cell.pending .mlc-outline, .mlc-cell.pending .mlc-cell-bg { stroke: #2563eb; outline: none; }
 .mlc-cell.pending .mlc-cell-bg { fill: #eff6ff; }
