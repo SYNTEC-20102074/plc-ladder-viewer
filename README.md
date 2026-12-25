@@ -47,6 +47,18 @@ python ladview.py view D:\out\PLC.xml --open
 lad-diff-desktop.cmd D:\old\cnc.lad D:\new\cnc.lad
 ```
 
+### 单独启动软件（导入两个 LAD）
+
+不通过命令行也可以：
+
+- 直接双击 `bin\LadDiffGui\SyntecLadDiffGui.exe`；
+- 或双击工具根目录的 `plc-ladder-viewer.cmd`；
+- 或双击不带参数的 `lad-diff-desktop.cmd`。
+
+启动后会先弹出导入窗口，分别选择 **旧版本（左侧）** 和 **新版本（右侧）** 两个 `.lad`，点“开始对比”。也可以把两个文件直接拖进导入窗口，或者点“浏览…”。
+
+打开对比窗口后，菜单 **文件 → 导入两个 LAD…（Ctrl+O）** 可以再开一个导入窗口/新对比窗口；当前窗口不会被替换。
+
 浏览器版：
 
 ```bat
@@ -365,6 +377,7 @@ python ladview.py edit old.lad new.lad --edits edits.json
 - 行对齐时先看元件类型、水平位置、operand、参数和行注释，忽略导线几何；这样插入一行不会把后续所有行误判成修改。
 - 行对齐后再比较连线关系。上游来源按“元件类型 + 水平位置 + 相对行号”判定，避免上游操作数改名导致整条支路被连带标红。
 - 支持行 / 对象级别的增加、删除、修改；页面上旧版本用红/橙色，新版本用绿/橙色。
+- 连续的多行修改、新增或删除会按同一个对齐块合并成一“处”：左侧变更栏只出现一个条目，显示如“行 213–215”，上一个/下一个不同也按整块跳转；顶部“共 N 处差异”是合并后的处数，行数统计仍按原始行数显示。
 - 支持行注释变化、分支重连、指令参数变化。
 
 ### 这不是什么
@@ -393,15 +406,16 @@ plc-ladder-viewer/
 │   └── cli.py                  子命令实现
 ├── bin/
 │   ├── LadToXml/               转换辅助程序（.lad -> V12 XML）
-│   └── LadDiffGui/             桌面对比窗口（WinForms + WebView2）
+│   └── LadDiffGui/             桌面对比窗口（SyntecLadDiffGui.exe，WinForms + WebView2）
 ├── src/
 │   ├── LadToXml/               转换辅助程序源码
 │   └── LadDiffGui/             桌面窗口（WinForms + WebView2）源码
 ├── tools/mlc_model.ps1         MLCEdit 原始模型提取（32 位 PowerShell）
 ├── ladview.config.json         本机配置
 ├── lad-diff.cmd                浏览器版 Git difftool 包装
-├── lad-diff-desktop.cmd        桌面窗口版手动对比包装
-├── lad-diff-gui.vbs            由 TortoiseGit 调起的桌面版启动器
+├── plc-ladder-viewer.cmd       单独启动（无参数，启动后导入两个 LAD）
+├── lad-diff-desktop.cmd        桌面窗口版手动对比包装（可带两个 .lad，也可不带参数）
+├── lad-diff-gui.vbs            由 TortoiseGit / 桌面包装调起的桌面版启动器
 ├── lad-diff-gui.pyw            无黑窗启动器（pythonw）
 ├── lad-view.cmd                单文件查看包装
 ├── install-git.ps1 / .cmd      Git difftool 配置脚本
@@ -411,7 +425,7 @@ plc-ladder-viewer/
 
 ## 8. 重新构建转换辅助程序
 
-通常不需要；发布的工具目录已经包含 `bin\LadToXml\LadToXml.dll` 及其依赖。修改源码后：
+通常不需要；发布的工具目录已经包含 `bin\LadToXml\LadToXml.dll` 和 `bin\LadDiffGui\SyntecLadDiffGui.exe` 及其依赖。修改源码后：
 
 ```bat
 dotnet publish src\LadToXml\LadToXml.csproj -c Release -o bin\LadToXml --no-self-contained

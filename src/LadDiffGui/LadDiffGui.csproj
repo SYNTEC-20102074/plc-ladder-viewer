@@ -9,7 +9,7 @@
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
     <UseAppHost>true</UseAppHost>
-    <AssemblyName>LadDiffGui</AssemblyName>
+    <AssemblyName>SyntecLadDiffGui</AssemblyName>
     <RootNamespace>LadDiffGui</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>ladview.ico</ApplicationIcon>

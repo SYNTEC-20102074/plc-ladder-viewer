@@ -23,7 +23,7 @@ if ($Remove) {
 
 $wrapper = Join-Path $PSScriptRoot "lad-diff.cmd"
 $vbs = Join-Path $PSScriptRoot "lad-diff-gui.vbs"
-$appDll = Join-Path $PSScriptRoot "bin\LadDiffGui\LadDiffGui.dll"
+$appDll = Join-Path $PSScriptRoot "bin\LadDiffGui\SyntecLadDiffGui.dll"
 foreach ($required in @($vbs, $appDll)) {
     if (-not (Test-Path -LiteralPath $required)) {
         throw "Required desktop viewer file not found: $required"

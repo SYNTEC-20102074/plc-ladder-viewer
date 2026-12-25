@@ -35,19 +35,247 @@ namespace LadDiffGui
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            if (args.Length < 2)
+            string oldPath = null;
+            string newPath = null;
+            bool havePair = args.Length >= 2 && !string.IsNullOrWhiteSpace(args[0]) && !string.IsNullOrWhiteSpace(args[1]);
+            if (havePair)
             {
-                MessageBox.Show(
-                    "Usage: LadDiffGui.exe <old.lad> <new.lad>",
-                    "PLC Ladder Diff",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Information);
-                return;
+                oldPath = Path.GetFullPath(args[0]);
+                newPath = Path.GetFullPath(args[1]);
+            }
+            else
+            {
+                string initialOld = args.Length > 0 && !string.IsNullOrWhiteSpace(args[0]) ? args[0] : null;
+                using (var import = new LadImportForm(initialOld))
+                {
+                    if (import.ShowDialog() != DialogResult.OK) return;
+                    oldPath = import.OldPath;
+                    newPath = import.NewPath;
+                }
+            }
+            Application.Run(new MainForm(oldPath, newPath));
+        }
+
+        internal static void StartComparisonProcess(string oldPath, string newPath)
+        {
+            string exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe)) exe = "dotnet";
+            var psi = new ProcessStartInfo
+            {
+                FileName = exe,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = AppContext.BaseDirectory
+            };
+            if (string.Equals(Path.GetFileNameWithoutExtension(exe), "dotnet", StringComparison.OrdinalIgnoreCase))
+            {
+                psi.ArgumentList.Add(typeof(Program).Assembly.Location);
+            }
+            psi.ArgumentList.Add(Path.GetFullPath(oldPath));
+            psi.ArgumentList.Add(Path.GetFullPath(newPath));
+            Process.Start(psi);
+        }
+    }
+
+    internal sealed class LadImportForm : Form
+    {
+        private readonly TextBox _oldBox;
+        private readonly TextBox _newBox;
+
+        public string OldPath { get; private set; }
+        public string NewPath { get; private set; }
+
+        public LadImportForm(string initialOld = null)
+        {
+            Text = "PLC Ladder Diff - 导入两个 LAD";
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaxFixedDialog();
+            AutoScaleMode = AutoScaleMode.Dpi;
+            Font = new Font("Segoe UI", 9.5f);
+            ClientSize = new Size(760, 292);
+            BackColor = Color.White;
+            AllowDrop = true;
+            try
+            {
+                string iconPath = Path.Combine(AppContext.BaseDirectory, "ladview.ico");
+                if (File.Exists(iconPath)) Icon = new Icon(iconPath);
+            }
+            catch
+            {
             }
 
-            string oldPath = Path.GetFullPath(args[0]);
-            string newPath = Path.GetFullPath(args[1]);
-            Application.Run(new MainForm(oldPath, newPath));
+            var title = new Label
+            {
+                Text = "导入两个 .lad 文件进行对比",
+                Location = new Point(22, 18),
+                AutoSize = true,
+                Font = new Font("Segoe UI", 13f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(15, 23, 42)
+            };
+            var sub = new Label
+            {
+                Text = "左侧为旧版本，右侧为新版本；右侧编辑只有点“保存”才会写回文件。",
+                Location = new Point(24, 52),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(100, 116, 139)
+            };
+            var oldLabel = new Label
+            {
+                Text = "旧版本（左侧）",
+                Location = new Point(24, 95),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(51, 65, 85)
+            };
+            _oldBox = new TextBox
+            {
+                Location = new Point(160, 91),
+                Size = new Size(480, 30),
+                PlaceholderText = "选择旧版本 .lad",
+                AutoCompleteMode = AutoCompleteMode.SuggestAppend,
+                AutoCompleteSource = AutoCompleteSource.FileSystem
+            };
+            var oldBrowse = new Button
+            {
+                Text = "浏览…",
+                Location = new Point(650, 89),
+                Size = new Size(80, 32),
+                FlatStyle = FlatStyle.Flat
+            };
+            oldBrowse.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+            var newLabel = new Label
+            {
+                Text = "新版本（右侧）",
+                Location = new Point(24, 145),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(51, 65, 85)
+            };
+            _newBox = new TextBox
+            {
+                Location = new Point(160, 141),
+                Size = new Size(480, 30),
+                PlaceholderText = "选择新版本 .lad",
+                AutoCompleteMode = AutoCompleteMode.SuggestAppend,
+                AutoCompleteSource = AutoCompleteSource.FileSystem
+            };
+            var newBrowse = new Button
+            {
+                Text = "浏览…",
+                Location = new Point(650, 139),
+                Size = new Size(80, 32),
+                FlatStyle = FlatStyle.Flat
+            };
+            newBrowse.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+            var hint = new Label
+            {
+                Text = "也可以把两个 .lad 文件直接拖到这个窗口（第一个作为旧版本，第二个作为新版本）。",
+                Location = new Point(24, 190),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Font = new Font("Segoe UI", 8.5f)
+            };
+            var ok = new Button
+            {
+                Text = "开始对比",
+                Location = new Point(520, 237),
+                Size = new Size(110, 38),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(37, 99, 235),
+                ForeColor = Color.White,
+                Cursor = Cursors.Hand
+            };
+            ok.FlatAppearance.BorderColor = Color.FromArgb(37, 99, 235);
+            var cancel = new Button
+            {
+                Text = "取消",
+                Location = new Point(640, 237),
+                Size = new Size(90, 38),
+                FlatStyle = FlatStyle.Flat,
+                DialogResult = DialogResult.Cancel
+            };
+            if (!string.IsNullOrWhiteSpace(initialOld)) _oldBox.Text = initialOld;
+
+            oldBrowse.Click += (s, e) => Browse(_oldBox, "选择旧版本 .lad");
+            newBrowse.Click += (s, e) => Browse(_newBox, "选择新版本 .lad");
+            ok.Click += (s, e) => Accept();
+            DragEnter += (s, e) =>
+            {
+                e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+            };
+            DragDrop += (s, e) =>
+            {
+                var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                if (files == null) return;
+                if (files.Length >= 1) _oldBox.Text = files[0];
+                if (files.Length >= 2) _newBox.Text = files[1];
+            };
+
+            Controls.Add(title);
+            Controls.Add(sub);
+            Controls.Add(oldLabel);
+            Controls.Add(_oldBox);
+            Controls.Add(oldBrowse);
+            Controls.Add(newLabel);
+            Controls.Add(_newBox);
+            Controls.Add(newBrowse);
+            Controls.Add(hint);
+            Controls.Add(ok);
+            Controls.Add(cancel);
+            AcceptButton = ok;
+            CancelButton = cancel;
+            ActiveControl = _oldBox;
+        }
+
+        private void MaxFixedDialog()
+        {
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = true;
+        }
+
+        private void Browse(TextBox box, string title)
+        {
+            using (var dlg = new OpenFileDialog
+            {
+                Title = title,
+                Filter = "PLC 梯形图 (*.lad)|*.lad|V12 / 所有文件 (*.*)|*.*",
+                CheckFileExists = true,
+                Multiselect = false,
+                RestoreDirectory = true
+            })
+            {
+                string current = box.Text.Trim().Trim('"');
+                if (!string.IsNullOrWhiteSpace(current))
+                {
+                    try { dlg.InitialDirectory = Path.GetDirectoryName(Path.GetFullPath(current)); } catch { }
+                }
+                if (dlg.ShowDialog(this) == DialogResult.OK) box.Text = dlg.FileName;
+            }
+        }
+
+        private void Accept()
+        {
+            string oldPath = _oldBox.Text.Trim().Trim('"');
+            string newPath = _newBox.Text.Trim().Trim('"');
+            if (string.IsNullOrWhiteSpace(oldPath) || string.IsNullOrWhiteSpace(newPath))
+            {
+                MessageBox.Show(this, "请选择旧版本和新版本两个文件。", "PLC Ladder Diff", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (!File.Exists(oldPath))
+            {
+                MessageBox.Show(this, "找不到旧版本文件：\n" + oldPath, "PLC Ladder Diff", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (!File.Exists(newPath))
+            {
+                MessageBox.Show(this, "找不到新版本文件：\n" + newPath, "PLC Ladder Diff", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            OldPath = Path.GetFullPath(oldPath);
+            NewPath = Path.GetFullPath(newPath);
+            DialogResult = DialogResult.OK;
+            Close();
         }
     }
 
@@ -216,8 +444,44 @@ namespace LadDiffGui
                 DefaultBackgroundColor = Color.White
             };
 
+            var menu = new MenuStrip
+            {
+                BackColor = Color.FromArgb(241, 245, 249),
+                ForeColor = Color.FromArgb(15, 23, 42),
+                Font = new Font("Segoe UI", 9f),
+                Padding = new Padding(6, 2, 0, 2)
+            };
+            var fileMenu = new ToolStripMenuItem("文件");
+            var importItem = new ToolStripMenuItem("导入两个 LAD…")
+            {
+                ShortcutKeys = Keys.Control | Keys.O
+            };
+            importItem.Click += (s, e) =>
+            {
+                using (var dlg = new LadImportForm())
+                {
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                    try
+                    {
+                        Program.StartComparisonProcess(dlg.OldPath, dlg.NewPath);
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(this, ex.Message, "PLC Ladder Diff", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                }
+            };
+            var exitItem = new ToolStripMenuItem("退出");
+            exitItem.Click += (s, e) => Close();
+            fileMenu.DropDownItems.Add(importItem);
+            fileMenu.DropDownItems.Add(new ToolStripSeparator());
+            fileMenu.DropDownItems.Add(exitItem);
+            menu.Items.Add(fileMenu);
+            MainMenuStrip = menu;
+
             Controls.Add(_webView);
             Controls.Add(_topPanel);
+            Controls.Add(menu);
 
             Shown += async (s, e) =>
             {

@@ -11,7 +11,7 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $vbs = Join-Path $here "lad-diff-gui.vbs"
 $configPath = Join-Path $here "ladview.config.json"
 $helper = Join-Path $here "bin\LadToXml\LadToXml.dll"
-$appDll = Join-Path $here "bin\LadDiffGui\LadDiffGui.dll"
+$appDll = Join-Path $here "bin\LadDiffGui\SyntecLadDiffGui.dll"
 
 if (-not (Test-Path -LiteralPath $vbs)) {
     throw "lad-diff-gui.vbs not found next to this script: $vbs"

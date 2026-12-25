@@ -283,9 +283,11 @@ def diff_raw_models(old: RawModel, new: RawModel) -> RawDiff:
     a = [_row_signature(r) for r in old.rows]
     b = [_row_signature(r) for r in new.rows]
     sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    block_id = 0
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag == "equal":
             continue
+        block_id += 1
         if tag == "replace":
             n = min(i2 - i1, j2 - j1)
             for k in range(n):
@@ -297,7 +299,7 @@ def diff_raw_models(old: RawModel, new: RawModel) -> RawDiff:
                 result.changes.append(Change(
                     section_key=SECTION_KEY, section_title=SECTION_TITLE,
                     kind="row", status="mod", old_y=oi, new_y=ni,
-                    details=[f"{_row_summary(orow)} → {_row_summary(nrow)}"],
+                    details=[f"{_row_summary(orow)} → {_row_summary(nrow)}"], block=block_id,
                 ))
                 oc, nc = _cell_map(orow), _cell_map(nrow)
                 for idx in sorted(set(oc) | set(nc)):
@@ -313,7 +315,7 @@ def diff_raw_models(old: RawModel, new: RawModel) -> RawDiff:
                 result.changes.append(Change(
                     section_key=SECTION_KEY, section_title=SECTION_TITLE,
                     kind="row", status="del", old_y=oi,
-                    details=[_row_summary(old.rows[oi])],
+                    details=[_row_summary(old.rows[oi])], block=block_id,
                 ))
             for ni in range(j1 + n, j2):
                 result.new_row_status[ni] = "add"
@@ -321,7 +323,7 @@ def diff_raw_models(old: RawModel, new: RawModel) -> RawDiff:
                 result.changes.append(Change(
                     section_key=SECTION_KEY, section_title=SECTION_TITLE,
                     kind="row", status="add", new_y=ni,
-                    details=[_row_summary(new.rows[ni])],
+                    details=[_row_summary(new.rows[ni])], block=block_id,
                 ))
         elif tag == "delete":
             for oi in range(i1, i2):
@@ -330,7 +332,7 @@ def diff_raw_models(old: RawModel, new: RawModel) -> RawDiff:
                 result.changes.append(Change(
                     section_key=SECTION_KEY, section_title=SECTION_TITLE,
                     kind="row", status="del", old_y=oi,
-                    details=[_row_summary(old.rows[oi])],
+                    details=[_row_summary(old.rows[oi])], block=block_id,
                 ))
         elif tag == "insert":
             for ni in range(j1, j2):
@@ -339,7 +341,7 @@ def diff_raw_models(old: RawModel, new: RawModel) -> RawDiff:
                 result.changes.append(Change(
                     section_key=SECTION_KEY, section_title=SECTION_TITLE,
                     kind="row", status="add", new_y=ni,
-                    details=[_row_summary(new.rows[ni])],
+                    details=[_row_summary(new.rows[ni])], block=block_id,
                 ))
     return result
 
