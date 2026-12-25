@@ -5,7 +5,7 @@ from __future__ import annotations
 from html import escape
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .diffing import Change, DiffResult
+from .diffing import Change, DiffResult, group_changes
 from .render import SvgLayout
 
 
@@ -39,6 +39,13 @@ def _change_html(change: Change, idx: int, old_layout: SvgLayout, new_layout: Sv
     y_attrs = _change_y_attrs(change, old_layout, new_layout)
     if change.kind == "section":
         label = f"{escape(change.section_title)}<span class=\"tiny\">整个程序段</span>"
+    elif change.row_count and change.row_count > 1:
+        if change.new_y is not None:
+            end = change.new_end_y if change.new_end_y is not None else change.new_y
+            label = f"{escape(change.section_title)}<span class=\"tiny\">行 {change.new_y + row_base}–{end + row_base}</span>"
+        else:
+            end = change.old_end_y if change.old_end_y is not None else change.old_y
+            label = f"{escape(change.section_title)}<span class=\"tiny\">行 {change.old_y + row_base}–{end + row_base}</span>"
     elif change.new_y is not None:
         label = f"{escape(change.section_title)}<span class=\"tiny\">行 {change.new_y + row_base}</span>"
     else:
@@ -256,7 +263,7 @@ def build_html(
 
     if is_diff and old_layout is not None and new_layout is not None:
         changes_html = "\n".join(
-            _change_html(c, i, old_layout, new_layout, row_base) for i, c in enumerate(diff.changes)
+            _change_html(c, i, old_layout, new_layout, row_base) for i, c in enumerate(group_changes(diff.changes))
         )
         if not changes_html:
             changes_html = '<div class="empty">未发现差异</div>'

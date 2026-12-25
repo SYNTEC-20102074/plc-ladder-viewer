@@ -28,7 +28,7 @@ If usePythonw Then
     ' .pyw launcher starts dotnet with CREATE_NO_WINDOW and waits for the app.
     cmd = """" & pythonw & """ """ & launcher & """"
 Else
-    cmd = """" & dotnet & """ """ & here & "\bin\LadDiffGui\LadDiffGui.dll"""
+    cmd = """" & dotnet & """ """ & here & "\bin\LadDiffGui\SyntecLadDiffGui.dll"""
 End If
 For i = 0 To WScript.Arguments.Count - 1
     arg = fso.GetAbsolutePathName(WScript.Arguments(i))

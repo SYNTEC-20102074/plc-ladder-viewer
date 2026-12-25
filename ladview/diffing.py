@@ -19,6 +19,77 @@ class Change:
     old_y: Optional[int] = None
     new_y: Optional[int] = None
     details: List[str] = field(default_factory=list)
+    block: Optional[int] = None
+    old_end_y: Optional[int] = None
+    new_end_y: Optional[int] = None
+    row_count: int = 1
+
+
+def group_changes(changes: Sequence[Change]) -> List[Change]:
+    """Collapse contiguous changed rows into one UI/navigation item.
+
+    The raw diff marks every SequenceMatcher edit block with a block id, so a
+    replacement block (modify + extra delete/add) is one item even when its
+    statuses differ.  Semantic V12 changes have no block id; they are grouped
+    by adjacent rows as a fallback.
+    """
+    out: List[Change] = []
+    current: Optional[Change] = None
+    for ch in changes:
+        if ch.kind == "section":
+            out.append(ch)
+            current = None
+            continue
+        if current is None or not _can_merge(current, ch):
+            current = Change(
+                section_key=ch.section_key, section_title=ch.section_title,
+                kind=ch.kind, status=ch.status, old_y=ch.old_y, new_y=ch.new_y,
+                details=list(ch.details), block=ch.block,
+                old_end_y=ch.old_end_y if ch.old_end_y is not None else ch.old_y,
+                new_end_y=ch.new_end_y if ch.new_end_y is not None else ch.new_y,
+                row_count=ch.row_count or 1,
+            )
+            out.append(current)
+            continue
+        # Merge ch into current.
+        statuses = {current.status, ch.status}
+        if len(statuses) == 1:
+            current.status = next(iter(statuses))
+        elif "mod" in statuses or statuses == {"add", "del"}:
+            current.status = "mod"
+        else:
+            current.status = "mod"
+        if current.old_y is None:
+            current.old_y = ch.old_y
+        if current.new_y is None:
+            current.new_y = ch.new_y
+        if ch.old_y is not None and (current.old_end_y is None or ch.old_y > current.old_end_y):
+            current.old_end_y = ch.old_y
+        if ch.old_end_y is not None and (current.old_end_y is None or ch.old_end_y > current.old_end_y):
+            current.old_end_y = ch.old_end_y
+        if ch.new_y is not None and (current.new_end_y is None or ch.new_y > current.new_end_y):
+            current.new_end_y = ch.new_y
+        if ch.new_end_y is not None and (current.new_end_y is None or ch.new_end_y > current.new_end_y):
+            current.new_end_y = ch.new_end_y
+        current.row_count += (ch.row_count or 1)
+        for d in ch.details:
+            if d and d not in current.details:
+                current.details.append(d)
+    return out
+
+
+def _can_merge(a: Change, b: Change) -> bool:
+    if a.kind != "row" or b.kind != "row" or a.section_key != b.section_key:
+        return False
+    if a.block is not None and b.block is not None:
+        return a.block == b.block
+    if a.block is not None or b.block is not None:
+        return False
+    if b.old_y is not None and a.old_end_y is not None and b.old_y == a.old_end_y + 1:
+        return True
+    if b.new_y is not None and a.new_end_y is not None and b.new_y == a.new_end_y + 1:
+        return True
+    return False
 
 
 @dataclass

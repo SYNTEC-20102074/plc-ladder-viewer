@@ -22,6 +22,7 @@ if str(TOOL_ROOT) not in sys.path:
 
 from ladview.convert import ConversionError, cleanup_temp, convert_lad_cached, find_plctool_root, load_config
 from ladview.diffing import diff_projects
+from ladview.diffing import group_changes
 from ladview.html_page import build_error_html, build_html
 from ladview.model import parse_project
 from ladview.render import render_project
@@ -335,8 +336,8 @@ def _render_diff(args) -> int:
             embedded=getattr(args, "embedded", False),
         )
         out.write_text(html, encoding="utf-8")
-        changed = len(diff.changes)
-        print(f"Ladder diff ({changed} changes) -> {out}")
+        changed = len(group_changes(diff.changes))
+        print(f"Ladder diff ({changed} change groups, {len(diff.changes)} rows) -> {out}")
         if args.open:
             _open_html(out)
         return 0
