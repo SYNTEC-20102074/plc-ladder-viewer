@@ -79,6 +79,10 @@ namespace LadDiffGui
 
     internal sealed class LadImportForm : Form
     {
+        private static readonly Color ZoneNormal = Color.FromArgb(248, 250, 252);
+        private static readonly Color ZoneHot = Color.FromArgb(219, 234, 254);
+        private readonly Panel _oldZone;
+        private readonly Panel _newZone;
         private readonly TextBox _oldBox;
         private readonly TextBox _newBox;
 
@@ -90,10 +94,12 @@ namespace LadDiffGui
             Text = "PLC Ladder Diff - 导入两个 LAD";
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaxFixedDialog();
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = true;
             AutoScaleMode = AutoScaleMode.Dpi;
             Font = new Font("Segoe UI", 9.5f);
-            ClientSize = new Size(760, 292);
+            ClientSize = new Size(760, 304);
             BackColor = Color.White;
             AllowDrop = true;
             try
@@ -115,22 +121,48 @@ namespace LadDiffGui
             };
             var sub = new Label
             {
-                Text = "左侧为旧版本，右侧为新版本；右侧编辑只有点“保存”才会写回文件。",
+                Text = "上方 = 旧版本（左侧），下方 = 新版本（右侧）；右侧编辑只有点“保存”才会写回文件。",
                 Location = new Point(24, 52),
                 AutoSize = true,
                 ForeColor = Color.FromArgb(100, 116, 139)
             };
+
+            _oldZone = new Panel
+            {
+                Location = new Point(16, 78),
+                Size = new Size(728, 62),
+                BackColor = ZoneNormal,
+                BorderStyle = BorderStyle.FixedSingle,
+                AllowDrop = false
+            };
+            _newZone = new Panel
+            {
+                Location = new Point(16, 144),
+                Size = new Size(728, 62),
+                BackColor = ZoneNormal,
+                BorderStyle = BorderStyle.FixedSingle,
+                AllowDrop = false
+            };
+
             var oldLabel = new Label
             {
                 Text = "旧版本（左侧）",
-                Location = new Point(24, 95),
+                Location = new Point(10, 8),
                 AutoSize = true,
                 ForeColor = Color.FromArgb(51, 65, 85)
             };
+            var oldHint = new Label
+            {
+                Text = "把文件拖到这一栏",
+                Location = new Point(10, 32),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(148, 163, 184),
+                Font = new Font("Segoe UI", 8.5f)
+            };
             _oldBox = new TextBox
             {
-                Location = new Point(160, 91),
-                Size = new Size(480, 30),
+                Location = new Point(146, 14),
+                Size = new Size(490, 30),
                 PlaceholderText = "选择旧版本 .lad",
                 AutoCompleteMode = AutoCompleteMode.SuggestAppend,
                 AutoCompleteSource = AutoCompleteSource.FileSystem
@@ -138,22 +170,35 @@ namespace LadDiffGui
             var oldBrowse = new Button
             {
                 Text = "浏览…",
-                Location = new Point(650, 89),
-                Size = new Size(80, 32),
+                Location = new Point(642, 12),
+                Size = new Size(76, 32),
                 FlatStyle = FlatStyle.Flat
             };
             oldBrowse.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+            _oldZone.Controls.Add(oldLabel);
+            _oldZone.Controls.Add(oldHint);
+            _oldZone.Controls.Add(_oldBox);
+            _oldZone.Controls.Add(oldBrowse);
+
             var newLabel = new Label
             {
                 Text = "新版本（右侧）",
-                Location = new Point(24, 145),
+                Location = new Point(10, 8),
                 AutoSize = true,
                 ForeColor = Color.FromArgb(51, 65, 85)
             };
+            var newHint = new Label
+            {
+                Text = "把文件拖到这一栏",
+                Location = new Point(10, 32),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(148, 163, 184),
+                Font = new Font("Segoe UI", 8.5f)
+            };
             _newBox = new TextBox
             {
-                Location = new Point(160, 141),
-                Size = new Size(480, 30),
+                Location = new Point(146, 14),
+                Size = new Size(490, 30),
                 PlaceholderText = "选择新版本 .lad",
                 AutoCompleteMode = AutoCompleteMode.SuggestAppend,
                 AutoCompleteSource = AutoCompleteSource.FileSystem
@@ -161,15 +206,20 @@ namespace LadDiffGui
             var newBrowse = new Button
             {
                 Text = "浏览…",
-                Location = new Point(650, 139),
-                Size = new Size(80, 32),
+                Location = new Point(642, 12),
+                Size = new Size(76, 32),
                 FlatStyle = FlatStyle.Flat
             };
             newBrowse.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+            _newZone.Controls.Add(newLabel);
+            _newZone.Controls.Add(newHint);
+            _newZone.Controls.Add(_newBox);
+            _newZone.Controls.Add(newBrowse);
+
             var hint = new Label
             {
-                Text = "也可以把两个 .lad 文件直接拖到这个窗口（第一个作为旧版本，第二个作为新版本）。",
-                Location = new Point(24, 190),
+                Text = "也可以一次拖一个文件到对应栏位（上方旧版本 / 下方新版本），或点击“浏览…”。",
+                Location = new Point(20, 216),
                 AutoSize = true,
                 ForeColor = Color.FromArgb(100, 116, 139),
                 Font = new Font("Segoe UI", 8.5f)
@@ -177,7 +227,7 @@ namespace LadDiffGui
             var ok = new Button
             {
                 Text = "开始对比",
-                Location = new Point(520, 237),
+                Location = new Point(520, 250),
                 Size = new Size(110, 38),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(37, 99, 235),
@@ -188,7 +238,7 @@ namespace LadDiffGui
             var cancel = new Button
             {
                 Text = "取消",
-                Location = new Point(640, 237),
+                Location = new Point(640, 250),
                 Size = new Size(90, 38),
                 FlatStyle = FlatStyle.Flat,
                 DialogResult = DialogResult.Cancel
@@ -202,22 +252,14 @@ namespace LadDiffGui
             {
                 e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
             };
-            DragDrop += (s, e) =>
-            {
-                var files = e.Data.GetData(DataFormats.FileDrop) as string[];
-                if (files == null) return;
-                if (files.Length >= 1) _oldBox.Text = files[0];
-                if (files.Length >= 2) _newBox.Text = files[1];
-            };
+            DragOver += OnDragOver;
+            DragLeave += (s, e) => ResetZoneColors();
+            DragDrop += OnDragDrop;
 
             Controls.Add(title);
             Controls.Add(sub);
-            Controls.Add(oldLabel);
-            Controls.Add(_oldBox);
-            Controls.Add(oldBrowse);
-            Controls.Add(newLabel);
-            Controls.Add(_newBox);
-            Controls.Add(newBrowse);
+            Controls.Add(_oldZone);
+            Controls.Add(_newZone);
             Controls.Add(hint);
             Controls.Add(ok);
             Controls.Add(cancel);
@@ -226,11 +268,44 @@ namespace LadDiffGui
             ActiveControl = _oldBox;
         }
 
-        private void MaxFixedDialog()
+        private double ZoneSplitY()
         {
-            MaximizeBox = false;
-            MinimizeBox = false;
-            ShowInTaskbar = true;
+            return (_oldZone.Top + _oldZone.Height + _newZone.Top) / 2.0;
+        }
+
+        private bool IsUpperDrop(DragEventArgs e)
+        {
+            Point p = PointToClient(new Point(e.X, e.Y));
+            return p.Y < ZoneSplitY();
+        }
+
+        private void OnDragOver(object sender, DragEventArgs e)
+        {
+            if (!e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effect = DragDropEffects.None;
+                ResetZoneColors();
+                return;
+            }
+            e.Effect = DragDropEffects.Copy;
+            bool upper = IsUpperDrop(e);
+            _oldZone.BackColor = upper ? ZoneHot : ZoneNormal;
+            _newZone.BackColor = upper ? ZoneNormal : ZoneHot;
+        }
+
+        private void OnDragDrop(object sender, DragEventArgs e)
+        {
+            var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+            ResetZoneColors();
+            if (files == null || files.Length == 0) return;
+            if (IsUpperDrop(e)) _oldBox.Text = files[0];
+            else _newBox.Text = files[0];
+        }
+
+        private void ResetZoneColors()
+        {
+            _oldZone.BackColor = ZoneNormal;
+            _newZone.BackColor = ZoneNormal;
         }
 
         private void Browse(TextBox box, string title)
